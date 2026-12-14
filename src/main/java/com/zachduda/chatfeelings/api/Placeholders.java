@@ -3,6 +3,7 @@ package com.zachduda.chatfeelings.api;
 import com.zachduda.chatfeelings.Main;
 import com.zachduda.chatfeelings.feeling.Feeling;
 import com.zachduda.chatfeelings.storage.PlayerData;
+import com.zachduda.chatfeelings.util.Log;
 import me.clip.placeholderapi.PlaceholderAPIPlugin;
 import me.clip.placeholderapi.expansion.PlaceholderExpansion;
 import org.bukkit.OfflinePlayer;
@@ -26,7 +27,7 @@ public class Placeholders extends PlaceholderExpansion {
             yes = PlaceholderAPIPlugin.booleanTrue();
             no = PlaceholderAPIPlugin.booleanFalse();
         } catch (RuntimeException | LinkageError err) {
-            plugin.getLogger().info("Unable to hook into PAPI API for boolean results. Defaulting...");
+            Log.info("Unable to hook into PAPI API for boolean results. Defaulting...");
         }
     }
 

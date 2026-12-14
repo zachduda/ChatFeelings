@@ -38,6 +38,9 @@ public class MySQLStorage implements PlayerStorage {
     private static final long VALIDATE_AFTER_IDLE_MILLIS = 30_000L;
     private static final long RECONNECT_BACKOFF_MILLIS = 5_000L;
 
+    /** Server-wide counts not yet written, saved in one batch by {@link #flush} like YAML does. */
+    private final PendingCounts pendingGlobalSent = new PendingCounts();
+
     private Connection connection;
     private long lastUsed = 0L;
     private long reconnectAllowedAt = 0L;
@@ -215,22 +218,20 @@ public class MySQLStorage implements PlayerStorage {
             return null;
         }
 
-        Set<String> ignoring = new LinkedHashSet<>();
-        try (PreparedStatement ps = c.prepareStatement("SELECT ignored_uuid FROM " + ignores + " WHERE uuid = ?")) {
+        final Set<String> ignoring = new LinkedHashSet<>();
+        final Map<String, Integer> sent = new HashMap<>();
+        // Ignore list and stats in one round trip: 'i' rows are ignored players, 's' rows are per-feeling counts.
+        try (PreparedStatement ps = c.prepareStatement("SELECT 'i', ignored_uuid, 0 FROM " + ignores + " WHERE uuid = ?"
+                + " UNION ALL SELECT 's', feeling, sent FROM " + stats + " WHERE uuid = ?")) {
             ps.setString(1, uuidStr);
-            try (ResultSet irs = ps.executeQuery()) {
-                while (irs.next()) {
-                    ignoring.add(irs.getString(1));
-                }
-            }
-        }
-
-        Map<String, Integer> sent = new HashMap<>();
-        try (PreparedStatement ps = c.prepareStatement("SELECT feeling, sent FROM " + stats + " WHERE uuid = ?")) {
-            ps.setString(1, uuidStr);
-            try (ResultSet srs = ps.executeQuery()) {
-                while (srs.next()) {
-                    sent.put(srs.getString(1), srs.getInt(2));
+            ps.setString(2, uuidStr);
+            try (ResultSet rows = ps.executeQuery()) {
+                while (rows.next()) {
+                    if ("i".equals(rows.getString(1))) {
+                        ignoring.add(rows.getString(2));
+                    } else {
+                        sent.put(rows.getString(2), rows.getInt(3));
+                    }
                 }
             }
         }
@@ -398,17 +399,10 @@ public class MySQLStorage implements PlayerStorage {
 
     @Override
     public void incrementGlobalSent(String capitalizedFeeling) {
-        synchronized (lock) {
-            try (PreparedStatement ps = conn().prepareStatement("INSERT INTO " + globalStats + " (feeling, sent) VALUES (?, 1)"
-                    + " ON DUPLICATE KEY UPDATE sent = sent + 1")) {
-                ps.setString(1, capitalizedFeeling);
-                ps.executeUpdate();
-            } catch (SQLException err) {
-                error("update global stats", err);
-            }
-        }
+        pendingGlobalSent.add(capitalizedFeeling);
     }
 
+    /** What's in the database plus the counts not written yet. */
     @Override
     public Map<String, Integer> getGlobalSent() {
         Map<String, Integer> out = new HashMap<>();
@@ -421,8 +415,37 @@ public class MySQLStorage implements PlayerStorage {
             } catch (SQLException err) {
                 error("read global stats", err);
             }
+            pendingGlobalSent.addTo(out); // inside the lock, so a flush in progress can't hide a batch
         }
         return out;
+    }
+
+    /** Adds the pending counts to the database in one transaction. If that fails they're kept for the next try. */
+    @Override
+    public void flush() {
+        if (closed || pendingGlobalSent.isEmpty()) {
+            return;
+        }
+        synchronized (lock) {
+            final Map<String, Integer> batch = pendingGlobalSent.drain();
+            try {
+                transaction(c -> {
+                    try (PreparedStatement ps = c.prepareStatement("INSERT INTO " + globalStats + " (feeling, sent) VALUES (?, ?)"
+                            + " ON DUPLICATE KEY UPDATE sent = sent + VALUES(sent)")) {
+                        for (Map.Entry<String, Integer> e : batch.entrySet()) {
+                            ps.setString(1, e.getKey());
+                            ps.setLong(2, e.getValue());
+                            ps.addBatch();
+                        }
+                        ps.executeBatch();
+                    }
+                    return null;
+                });
+            } catch (SQLException err) {
+                error("save global stats", err);
+                pendingGlobalSent.restore(batch);
+            }
+        }
     }
 
     @Override
@@ -521,7 +544,8 @@ public class MySQLStorage implements PlayerStorage {
 
     @Override
     public void close() {
-        closed = true; // set first, so a call that's still running can't reopen the connection afterwards
+        flush();
+        closed = true; // before taking the lock, so a call waiting on it can't reopen the connection afterwards
         synchronized (lock) {
             closeQuietly();
         }

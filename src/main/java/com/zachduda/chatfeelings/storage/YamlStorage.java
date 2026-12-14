@@ -16,7 +16,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The original storage format: one Data/&lt;uuid&gt;.yml file per player plus Data/global.yml.
@@ -39,7 +38,7 @@ public class YamlStorage implements PlayerStorage {
     private boolean nameIndexBuilt = false;
 
     /** Server-wide counts not yet written to global.yml. */
-    private final Map<String, Integer> pendingGlobalSent = new ConcurrentHashMap<>();
+    private final PendingCounts pendingGlobalSent = new PendingCounts();
 
     public YamlStorage(File dataFolder) {
         this.folder = new File(dataFolder, "Data");
@@ -319,14 +318,14 @@ public class YamlStorage implements PlayerStorage {
     /** Only counts in memory, without waiting for the file lock; {@link #flush} writes it out. */
     @Override
     public void incrementGlobalSent(String capitalizedFeeling) {
-        pendingGlobalSent.merge(capitalizedFeeling, 1, Integer::sum);
+        pendingGlobalSent.add(capitalizedFeeling);
     }
 
     /** What's in global.yml plus the counts not written yet. */
     @Override
     public synchronized Map<String, Integer> getGlobalSent() {
         final Map<String, Integer> out = readGlobalSent(new File(folder, GLOBAL_FILE));
-        pendingGlobalSent.forEach((feeling, sent) -> out.merge(feeling, sent, Integer::sum));
+        pendingGlobalSent.addTo(out);
         return out;
     }
 
@@ -336,13 +335,7 @@ public class YamlStorage implements PlayerStorage {
         if (pendingGlobalSent.isEmpty()) {
             return;
         }
-        final Map<String, Integer> batch = new HashMap<>();
-        for (String feeling : pendingGlobalSent.keySet()) {
-            final Integer sent = pendingGlobalSent.remove(feeling); // a feeling sent meanwhile starts a new count
-            if (sent != null) {
-                batch.put(feeling, sent);
-            }
-        }
+        final Map<String, Integer> batch = pendingGlobalSent.drain();
         final File f = new File(folder, GLOBAL_FILE);
         final FileConfiguration fc = loadForWrite(f, true);
         if (fc != null) {
@@ -354,7 +347,7 @@ public class YamlStorage implements PlayerStorage {
                 return;
             }
         }
-        batch.forEach((feeling, sent) -> pendingGlobalSent.merge(feeling, sent, Integer::sum));
+        pendingGlobalSent.restore(batch);
     }
 
     @Override

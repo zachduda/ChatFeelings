@@ -100,8 +100,9 @@ public final class FeelingsListCommand implements TabExecutor {
         if (args.length != 1) {
             return List.of();
         }
-        final List<String> pages = new ArrayList<>();
-        for (int i = 1; i <= totalPages(enabledFeelings().size()); i++) {
+        final int totalPages = totalPages(enabledFeelings().size());
+        final List<String> pages = new ArrayList<>(totalPages);
+        for (int i = 1; i <= totalPages; i++) {
             pages.add(Integer.toString(i));
         }
         return StringUtil.copyPartialMatches(args[0], pages, new ArrayList<>());

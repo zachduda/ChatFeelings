@@ -45,8 +45,7 @@ public final class SupportCheck {
 
     private void check() {
         final String manifest = manifestName(pluginVersion);
-        try {
-            final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+        try (HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()) {
             final HttpRequest request = HttpRequest.newBuilder(URI.create(BASE_URL + manifest + ".json"))
                     .timeout(Duration.ofSeconds(15))
                     .header("User-Agent", "ChatFeelings/" + pluginVersion)

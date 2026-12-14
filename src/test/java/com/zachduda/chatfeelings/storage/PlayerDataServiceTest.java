@@ -169,6 +169,29 @@ class PlayerDataServiceTest {
     }
 
     @Test
+    void getCachedOnlyReadsStorageForUncachedPlayers() {
+        final AtomicInteger loads = new AtomicInteger();
+        final YamlStorage storage = new YamlStorage(dir) {
+            @Override
+            public synchronized PlayerData load(UUID uuid) {
+                loads.incrementAndGet();
+                return super.load(uuid);
+            }
+        };
+        final PlayerDataService service = new PlayerDataService(storage);
+        storage.recordLogin(alice, "Alice", null, 1000L);
+        storage.recordLogin(bob, "Bob", null, 1000L);
+        service.markOnline(alice);
+        service.loadOnline(alice);
+        loads.set(0);
+
+        assertEquals("Alice", service.getCached(alice).getUsername());
+        assertEquals(0, loads.get(), "a cached player isn't re-read");
+        assertEquals("Bob", service.getCached(bob).getUsername());
+        assertEquals(1, loads.get(), "an uncached player is loaded");
+    }
+
+    @Test
     void playerDataCopies() {
         final PlayerData base = new PlayerData(alice, "Alice", null, 1L, true, false,
                 java.util.Set.of(), java.util.Map.of("Hug", 2), 2);

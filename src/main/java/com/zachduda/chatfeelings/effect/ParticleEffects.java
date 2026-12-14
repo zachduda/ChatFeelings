@@ -128,10 +128,10 @@ public final class ParticleEffects {
 
     private static <T> void spawn(Player target, Particle particle, Location loc, int count,
                                   double dx, double dy, double dz, double extra, T data) {
-        final World world = target.getWorld();
         if (particle == null) {
             return; // doesn't exist on this server version
         }
+        final World world = target.getWorld();
         if (data == null) {
             world.spawnParticle(particle, loc, count, dx, dy, dz, extra);
         } else {
