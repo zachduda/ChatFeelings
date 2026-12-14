@@ -4,7 +4,7 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
 /**
- * Misspelled in v4. not used.
+ * The v4 name, misspelled. Still fired, so v4 listeners keep working; listen to {@link FeelingReceiveEvent} instead.
  */
 @Deprecated(since = "5.0.0")
 public class FeelingRecieveEvent extends FeelingReceiveEvent {
