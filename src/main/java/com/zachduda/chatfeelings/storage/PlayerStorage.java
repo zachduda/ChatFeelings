@@ -94,7 +94,7 @@ public interface PlayerStorage {
         return 0;
     }
 
-    /** Writes out anything held in memory to save writes (YAML's server-wide counters). Called every few seconds. */
+    /** Writes out anything held in memory to save writes (the server-wide counters). Called every few seconds. */
     default void flush() {
     }
 

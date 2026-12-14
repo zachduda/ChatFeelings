@@ -50,6 +50,7 @@ public final class UpdateChecker {
         if (t != null) {
             t.cancel();
         }
+        http.shutdownNow(); // its selector thread would otherwise outlive a plugin reload
     }
 
     public boolean isOutdated() {

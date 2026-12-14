@@ -2,7 +2,6 @@ package com.zachduda.chatfeelings.feeling;
 
 import com.zachduda.chatfeelings.api.FeelingGlobalNotifyEvent;
 import com.zachduda.chatfeelings.api.FeelingReceiveEvent;
-import com.zachduda.chatfeelings.api.FeelingRecieveEvent;
 import com.zachduda.chatfeelings.api.FeelingSendEvent;
 import com.zachduda.chatfeelings.command.Feedback;
 import com.zachduda.chatfeelings.command.Permissions;
@@ -18,6 +17,7 @@ import com.zachduda.chatfeelings.storage.PlayerData;
 import com.zachduda.chatfeelings.storage.PlayerDataService;
 import com.zachduda.chatfeelings.util.Cooldowns;
 import com.zachduda.chatfeelings.util.Log;
+import com.zachduda.chatfeelings.util.Text;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Sound;
@@ -233,7 +233,7 @@ public final class FeelingService {
         final List<Player> recipients = new ArrayList<>();
         for (Player online : Bukkit.getOnlinePlayers()) {
             final PlayerData onlineData = online.getUniqueId().equals(target.getUniqueId())
-                    ? targetData : data.get(online.getUniqueId());
+                    ? targetData : data.getCached(online.getUniqueId());
             final boolean isSender = online.equals(a.senderPlayer);
             if (onlineData != null && !onlineData.isAllowingFeelings() && !isSender) {
                 Log.debug(online.getName() + " is blocking all feelings. Skipping Global Msg!");
@@ -285,22 +285,22 @@ public final class FeelingService {
         final String senderName = a.senderName != null ? a.senderName : names.displayName(a.sender);
         final String targetName = names.displayName(target); // on the target's own thread
         if (s.globalFeelings()) {
-            final String global = f.globalMessage().replace("%sender%", senderName).replace("%target%", targetName);
+            final String global = Text.color(f.globalMessage().replace("%sender%", senderName).replace("%target%", targetName));
             for (Player recipient : recipients) {
                 if (a.senderPlayer == null) {
-                    feedback.send(recipient, global);
+                    recipient.sendMessage(global);
                     continue;
                 }
                 scheduler.entity(recipient, () -> {
                     final FeelingGlobalNotifyEvent notify = new FeelingGlobalNotifyEvent(recipient, a.sender, target, f.displayName());
                     call(notify);
                     if (!notify.isCancelled()) {
-                        feedback.send(recipient, global);
+                        recipient.sendMessage(global);
                     }
                 });
             }
             if (s.globalBroadcastToConsole()) {
-                feedback.send(Bukkit.getConsoleSender(), global);
+                Bukkit.getConsoleSender().sendMessage(global);
             }
         } else {
             feedback.send(target, f.targetMessage().replace("%player%", senderName));

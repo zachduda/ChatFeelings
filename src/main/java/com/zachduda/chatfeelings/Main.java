@@ -46,7 +46,7 @@ import java.util.function.Supplier;
 public class Main extends JavaPlugin {
     /** Skip metrics and update checks. */
     static final boolean BETA = false;
-    /** How often held-back stats are saved (YAML writes global.yml this often instead of on every feeling). */
+    /** How often the server-wide stats are saved, instead of on every feeling. */
     private static final Duration STATS_SAVE_INTERVAL = Duration.ofSeconds(5);
 
     private MorePaperLib morePaperLib;

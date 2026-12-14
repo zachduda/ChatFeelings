@@ -3,7 +3,6 @@ package com.zachduda.chatfeelings.storage;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -82,6 +81,15 @@ public final class PlayerDataService {
             knownMissingUntil.remove(uuid);
         }
         return data;
+    }
+
+    /**
+     * Like {@link #get}, but cached data is used however old it is. For checks where a few seconds of staleness
+     * doesn't matter, so a shared database isn't re-read for every online player.
+     */
+    public PlayerData getCached(UUID uuid) {
+        final PlayerData cached = cache.peek(uuid);
+        return cached != null ? cached : get(uuid);
     }
 
     private void markUnavailable() {
@@ -232,7 +240,7 @@ public final class PlayerDataService {
 
     /** Non-blocking snapshot of the server-wide counters. */
     public Map<String, Integer> globalSentSnapshot() {
-        return Collections.unmodifiableMap(Map.copyOf(globalSent));
+        return Map.copyOf(globalSent);
     }
 
     /** Blocking. May leave ignore lists and stats empty (see {@link PlayerStorage#listAll()}). */
