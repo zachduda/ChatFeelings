@@ -2,6 +2,7 @@ package com.zachduda.chatfeelings.feeling;
 
 import com.zachduda.chatfeelings.api.FeelingGlobalNotifyEvent;
 import com.zachduda.chatfeelings.api.FeelingReceiveEvent;
+import com.zachduda.chatfeelings.api.FeelingRecieveEvent;
 import com.zachduda.chatfeelings.api.FeelingSendEvent;
 import com.zachduda.chatfeelings.command.Feedback;
 import com.zachduda.chatfeelings.command.Permissions;
@@ -266,6 +267,7 @@ public final class FeelingService {
         scheduler.entity(target, () -> deliver(a, target, recipients), a::targetGone);
     }
 
+    @SuppressWarnings("deprecation")
     private void deliver(Attempt a, Player target, List<Player> recipients) {
         if (!target.isOnline()) {
             a.targetGone();
@@ -273,7 +275,8 @@ public final class FeelingService {
         }
         final Feeling f = a.feeling;
 
-        final FeelingReceiveEvent received = new FeelingReceiveEvent(target, a.sender, f.displayName());
+        // The old subclass reaches listeners of both names, so plugins built against v4 keep working.
+        final FeelingReceiveEvent received = new FeelingRecieveEvent(target, a.sender, f.displayName());
         call(received);
         if (received.isCancelled()) {
             Log.debug("A plugin cancelled " + a.sender.getName() + "'s /" + f.name() + " via FeelingReceiveEvent.");
