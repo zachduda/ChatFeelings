@@ -20,8 +20,9 @@ import java.util.UUID;
 /**
  * The original storage format: one Data/&lt;uuid&gt;.yml file per player plus Data/global.yml.
  * <p>
- * Every method that touches a file is synchronized so concurrent async tasks (ie: a feeling's stat update racing
- * a quit's last-on update) can't read-modify-write the same file and lose each other's changes.
+ * Every change to a file holds the lock, so concurrent async tasks (ie: a feeling's stat update racing a quit's
+ * last-on update) can't read-modify-write the same file and lose each other's changes. Scans of the whole folder
+ * take the lock one file at a time, so a save never waits for more than one file to be read.
  * <p>
  * The server-wide counters are kept in memory and written to global.yml by {@link #flush} (every few seconds)
  * and {@link #close}, rather than rewriting the file for every feeling sent.
@@ -35,7 +36,10 @@ public class YamlStorage implements PlayerStorage {
     /** Lower-cased username -> UUID, built lazily so name lookups don't re-parse every file each time. */
     private final Map<String, UUID> nameIndex = new HashMap<>();
     private final Map<String, Long> nameIndexLastOn = new HashMap<>();
-    private boolean nameIndexBuilt = false;
+    private volatile boolean nameIndexBuilt = false;
+    /** Logins and deletes made while the index is being built, replayed over the scan once it's done. */
+    private List<Runnable> indexChangesDuringBuild;
+    private final Object nameIndexBuildLock = new Object();
 
     /** Server-wide counts not yet written to global.yml. */
     private final PendingCounts pendingGlobalSent = new PendingCounts();
@@ -177,17 +181,59 @@ public class YamlStorage implements PlayerStorage {
         }
     }
 
-    private void buildNameIndex() {
+    /** Builds the name index once, without holding the lock for the whole scan. */
+    private void ensureNameIndex() {
         if (nameIndexBuilt) {
             return;
         }
-        for (File f : playerFiles()) {
-            PlayerData data = parse(YamlConfiguration.loadConfiguration(f));
-            if (data != null) {
-                indexName(data.getUsername(), data.getUuid(), data.getLastOn());
+        synchronized (nameIndexBuildLock) {
+            if (nameIndexBuilt) {
+                return;
+            }
+            synchronized (this) {
+                indexChangesDuringBuild = new ArrayList<>();
+            }
+            try {
+                final List<PlayerData> scanned = scanPlayers();
+                synchronized (this) {
+                    scanned.forEach(d -> indexName(d.getUsername(), d.getUuid(), d.getLastOn()));
+                    indexChangesDuringBuild.forEach(Runnable::run); // corrects files scanned before they changed
+                    nameIndexBuilt = true;
+                }
+            } finally {
+                synchronized (this) {
+                    indexChangesDuringBuild = null;
+                }
             }
         }
-        nameIndexBuilt = true;
+    }
+
+    /** Applies a name change to the index, or queues it if the index is being built. Must hold the lock. */
+    private void updateIndex(Runnable change) {
+        if (nameIndexBuilt) {
+            change.run();
+        } else if (indexChangesDuringBuild != null) {
+            indexChangesDuringBuild.add(change);
+        }
+    }
+
+    /** Every valid player file, each read while holding the lock but without holding it between files. */
+    private List<PlayerData> scanPlayers() {
+        final List<PlayerData> out = new ArrayList<>();
+        for (File f : playerFiles()) {
+            final PlayerData data = readForScan(f);
+            if (data != null) {
+                out.add(data);
+            }
+        }
+        return out;
+    }
+
+    /** One file of a scan. Null if it's gone (ie: purged since the folder was listed) or incomplete. */
+    PlayerData readForScan(File f) {
+        synchronized (this) {
+            return f.exists() ? parse(YamlConfiguration.loadConfiguration(f)) : null;
+        }
     }
 
     private void unindex(UUID uuid) {
@@ -210,9 +256,11 @@ public class YamlStorage implements PlayerStorage {
     }
 
     @Override
-    public synchronized UUID findUUIDByName(String username) {
-        buildNameIndex();
-        return nameIndex.get(username.toLowerCase(Locale.ROOT));
+    public UUID findUUIDByName(String username) {
+        ensureNameIndex();
+        synchronized (this) {
+            return nameIndex.get(username.toLowerCase(Locale.ROOT));
+        }
     }
 
     @Override
@@ -239,10 +287,10 @@ public class YamlStorage implements PlayerStorage {
         fc.set("Last-On", lastOn);
         save(fc, f);
 
-        if (nameIndexBuilt) {
+        updateIndex(() -> {
             unindex(uuid);
             indexName(username, uuid, lastOn);
-        }
+        });
     }
 
     @Override
@@ -370,15 +418,8 @@ public class YamlStorage implements PlayerStorage {
     }
 
     @Override
-    public synchronized List<PlayerData> loadAll() {
-        List<PlayerData> out = new ArrayList<>();
-        for (File f : playerFiles()) {
-            PlayerData data = parse(YamlConfiguration.loadConfiguration(f));
-            if (data != null) {
-                out.add(data);
-            }
-        }
-        return out;
+    public List<PlayerData> loadAll() {
+        return scanPlayers();
     }
 
     @Override
@@ -387,7 +428,7 @@ public class YamlStorage implements PlayerStorage {
         if (f.exists() && !f.delete()) {
             Log.debug("Unable to delete player file: " + f.getName());
         }
-        unindex(uuid);
+        updateIndex(() -> unindex(uuid));
     }
 
     @Override
@@ -405,11 +446,13 @@ public class YamlStorage implements PlayerStorage {
      * was damaged (ie: by a crash mid-save) can still be recovered by hand.
      */
     @Override
-    public synchronized int cleanupInvalid() {
+    public int cleanupInvalid() {
         int moved = 0;
         for (File f : playerFiles()) {
-            if (parse(YamlConfiguration.loadConfiguration(f)) == null && quarantine(f)) {
-                moved++;
+            synchronized (this) {
+                if (f.exists() && parse(YamlConfiguration.loadConfiguration(f)) == null && quarantine(f)) {
+                    moved++;
+                }
             }
         }
         if (moved > 0) {

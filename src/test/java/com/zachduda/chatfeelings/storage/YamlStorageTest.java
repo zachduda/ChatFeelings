@@ -12,13 +12,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -280,5 +283,84 @@ class YamlStorageTest {
         assertEquals(threads * perThread, storage.getGlobalSent().get("Hug"));
         storage.flush();
         assertEquals(threads * perThread, new YamlStorage(dir).getGlobalSent().get("Hug"), "and in the file");
+    }
+
+    /** A storage whose folder scans stop after reading their first file, until {@code resume} is released. */
+    private static YamlStorage pausingAfterFirstRead(File dir, AtomicReference<PlayerData> firstRead,
+                                                     CountDownLatch paused, CountDownLatch resume) {
+        return new YamlStorage(dir) {
+            @Override
+            PlayerData readForScan(File f) {
+                final PlayerData data = super.readForScan(f);
+                if (firstRead.compareAndSet(null, data)) {
+                    paused.countDown();
+                    try {
+                        resume.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return data;
+            }
+        };
+    }
+
+    @Test
+    void savesDoNotWaitForAWholeFolderScan() throws Exception {
+        final AtomicReference<PlayerData> firstRead = new AtomicReference<>();
+        final CountDownLatch paused = new CountDownLatch(1);
+        final CountDownLatch resume = new CountDownLatch(1);
+        final YamlStorage storage = pausingAfterFirstRead(dir, firstRead, paused, resume);
+        storage.recordLogin(alice, "Alice", null, 1000L);
+        storage.recordLogin(bob, "Bob", null, 1000L);
+
+        final ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            final Future<List<PlayerData>> scan = pool.submit(storage::loadAll);
+            assertTrue(paused.await(5, TimeUnit.SECONDS));
+            final Future<?> save = pool.submit(() -> {
+                storage.incrementSent(alice, "Hug");
+                return storage.load(alice);
+            });
+            assertNotNull(save.get(5, TimeUnit.SECONDS), "a save and a read finish while the scan is mid-folder");
+            resume.countDown();
+            assertEquals(2, scan.get(5, TimeUnit.SECONDS).size());
+        } finally {
+            resume.countDown();
+            pool.shutdownNow();
+        }
+        assertEquals(1, storage.load(alice).getSent("Hug"));
+    }
+
+    @Test
+    void renameDuringTheFirstNameLookupIsNotLost() throws Exception {
+        final AtomicReference<PlayerData> firstRead = new AtomicReference<>();
+        final CountDownLatch paused = new CountDownLatch(1);
+        final CountDownLatch resume = new CountDownLatch(1);
+        final YamlStorage storage = pausingAfterFirstRead(dir, firstRead, paused, resume);
+        storage.recordLogin(alice, "Alice", null, 1000L);
+        storage.recordLogin(bob, "Bob", null, 1000L);
+
+        final ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            final Future<UUID> lookup = pool.submit(() -> storage.findUUIDByName("Nobody")); // builds the index
+            assertTrue(paused.await(5, TimeUnit.SECONDS));
+            // The scan has already read this player's file, so it holds their old name until the change is replayed.
+            final PlayerData scanned = firstRead.get();
+            final UUID other = scanned.getUuid().equals(alice) ? bob : alice;
+            final String oldName = scanned.getUsername();
+            final String otherName = storage.load(other).getUsername();
+            storage.recordLogin(scanned.getUuid(), "Renamed", null, 2000L);
+            storage.delete(other);
+            resume.countDown();
+            assertNull(lookup.get(5, TimeUnit.SECONDS));
+
+            assertEquals(scanned.getUuid(), storage.findUUIDByName("Renamed"));
+            assertNull(storage.findUUIDByName(oldName), "the old name no longer points at them");
+            assertNull(storage.findUUIDByName(otherName), "a player deleted mid-build isn't indexed");
+        } finally {
+            resume.countDown();
+            pool.shutdownNow();
+        }
     }
 }
