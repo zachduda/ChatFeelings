@@ -1,6 +1,7 @@
 {
   "Legend": "FULL, PARTIAL, NONE, NOT_TESTED",
   "Versions": {
+    "26_4": "FULL",
     "26_3": "FULL",
     "26_2": "FULL",
     "26_1": "FULL",
