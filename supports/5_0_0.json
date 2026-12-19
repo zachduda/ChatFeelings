@@ -1,6 +1,7 @@
 {
     "Legend": "FULL, PARTIAL, NONE, NOT_TESTED",
     "Versions": {
+        "26_4": "FULL",
         "26_3": "FULL",
         "26_2": "FULL",
         "26_1": "FULL",
@@ -15,7 +16,7 @@
         "1_13": "NONE",
         "1_12": "NONE"
     },
-    "Latest": "26.3",
+    "Latest": "26.4",
     "Oldest": "1.21",
     "Console_Message": "",
     "Msg_Critical": false
