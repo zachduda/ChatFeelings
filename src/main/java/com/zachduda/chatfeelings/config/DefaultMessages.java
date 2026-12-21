@@ -33,6 +33,7 @@ final class DefaultMessages {
         d("Console-Not-Player", "&#FF8C6BGoofball! &fThe &7CONSOLE&f is not a real player.");
         d("Sender-Is-Target", "&#FF8C6BYou Silly! &fYou can't %command% &fyourself.");
         d("Is-Muted", "&#FF8C6BYou're Muted. &fYou can no longer use feelings.");
+        d("Storage-Unavailable", "&#FF8C6BHmm. &fFeelings are unavailable right now, try again in a moment.");
         d("Folder-Not-Found", "&#FF8C6BHmm. &fThere is no data to display here.");
         d("Stats-Header-Own", "&#f4fcab&lYour Statistics:");
         d("Stats-Header-Other", "&#f4fcab&l%player%'s Statistics:");

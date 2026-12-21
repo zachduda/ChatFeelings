@@ -12,6 +12,7 @@ import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /** /feelings [page]: lists the enabled feelings, marking the ones the sender can't use. */
@@ -20,16 +21,20 @@ public final class FeelingsListCommand implements TabExecutor {
     private final FeelingRegistry registry;
     private final Permissions permissions;
     private final Feedback feedback;
+    private final Predicate<Feeling> usable;
 
-    public FeelingsListCommand(Supplier<Settings> settings, FeelingRegistry registry, Permissions permissions, Feedback feedback) {
+    /** @param usable false for a custom feeling whose command couldn't be registered */
+    public FeelingsListCommand(Supplier<Settings> settings, FeelingRegistry registry, Permissions permissions,
+                               Feedback feedback, Predicate<Feeling> usable) {
         this.settings = settings;
+        this.usable = usable;
         this.registry = registry;
         this.permissions = permissions;
         this.feedback = feedback;
     }
 
     private List<Feeling> enabledFeelings() {
-        return registry.all().stream().filter(Feeling::enabled).toList();
+        return registry.all().stream().filter(Feeling::enabled).filter(usable).toList();
     }
 
     private int totalPages(int feelingCount) {

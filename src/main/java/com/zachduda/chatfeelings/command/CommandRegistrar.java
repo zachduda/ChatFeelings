@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Registers the commands that aren't in plugin.yml: one per custom feeling, plus the optional /cf alias.
@@ -49,7 +50,7 @@ public final class CommandRegistrar {
     private final MorePaperLib morePaperLib;
     private final Scheduler scheduler;
     private final String fallbackPrefix;
-    private final Map<String, Command> ours = new HashMap<>();
+    private final Map<String, Command> ours = new ConcurrentHashMap<>();
     private final Set<String> addedPermissions = new HashSet<>();
 
     private CommandMap commandMap;
@@ -260,6 +261,11 @@ public final class CommandRegistrar {
             knownCommands.remove(label, command);
             knownCommands.remove(fallbackPrefix + ":" + label, command);
         }
+    }
+
+    /** Whether ChatFeelings registered this command, ie: a custom feeling whose name wasn't taken. Any thread. */
+    public boolean isRegistered(String label) {
+        return ours.containsKey(label);
     }
 
     /** Removes everything this class registered. Called on disable. */

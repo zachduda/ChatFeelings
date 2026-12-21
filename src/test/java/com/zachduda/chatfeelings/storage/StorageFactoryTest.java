@@ -51,9 +51,9 @@ class StorageFactoryTest {
         c.set("Other.Storage.MySQL.Host", "127.0.0.1");
         c.set("Other.Storage.MySQL.Port", 1); // nothing listens here
         c.set("Other.Storage.MySQL.Table-Prefix", "bad prefix!");
-        assertInstanceOf(YamlStorage.class, StorageFactory.create(c, dir));
+        assertInstanceOf(JournalingStorage.class, StorageFactory.create(c, dir));
 
         c.set("Other.Storage.MySQL.Table-Prefix", "cf_");
-        assertInstanceOf(YamlStorage.class, StorageFactory.create(c, dir), "an unreachable database doesn't stop startup");
+        assertInstanceOf(JournalingStorage.class, StorageFactory.create(c, dir), "an unreachable database doesn't stop startup");
     }
 }

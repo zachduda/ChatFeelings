@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PlayerDataServiceTest {
@@ -204,5 +205,28 @@ class PlayerDataServiceTest {
         assertEquals(1, sent.getSent("Slap"));
         assertEquals(4, sent.getTotalSent());
         assertEquals(2, base.getSent("Hug"), "copies don't change the original");
+    }
+
+    @Test
+    void checksFailWhenStorageIsDownAndNothingIsCached() {
+        final YamlStorage real = new YamlStorage(dir);
+        real.recordLogin(alice, "Alice", null, 1000L);
+        final boolean[] down = {true};
+        final PlayerDataService service = new PlayerDataService(flaky(real, down), 0L);
+        assertNull(service.get(alice), "plain reads still fall back to nothing");
+        assertThrows(StorageException.class, () -> service.getForCheck(alice));
+
+        down[0] = false;
+        service.markOnline(alice);
+        assertNotNull(service.loadOnline(alice));
+        down[0] = true;
+        assertNotNull(service.getForCheck(alice), "cached data is used while storage is down");
+    }
+
+    @Test
+    void metricsUseStoredTotalsWithoutASharedDatabase() {
+        final PlayerDataService yaml = new PlayerDataService(new YamlStorage(dir));
+        yaml.recordFeelingSent(null, "Hug");
+        assertEquals(1, yaml.metricsSnapshot().get("Hug"));
     }
 }

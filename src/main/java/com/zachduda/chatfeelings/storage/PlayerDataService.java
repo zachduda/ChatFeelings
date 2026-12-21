@@ -25,6 +25,8 @@ public final class PlayerDataService {
     private final PlayerDataCache cache;
     private final long unavailableRetryMillis;
     private final Map<String, Integer> globalSent = new ConcurrentHashMap<>();
+    /** Feelings sent on this server since startup. */
+    private final Map<String, Integer> sentHere = new ConcurrentHashMap<>();
     /** Players looked up recently who have no record, so placeholders don't re-read storage for them. */
     private final Map<UUID, Long> knownMissingUntil = new ConcurrentHashMap<>();
     private final Set<UUID> prefetching = ConcurrentHashMap.newKeySet();
@@ -73,6 +75,39 @@ public final class PlayerDataService {
         } catch (StorageException unavailable) {
             markUnavailable();
             return cache.peek(uuid);
+        }
+        cache.put(uuid, data);
+        if (data == null) {
+            rememberMissing(uuid);
+        } else {
+            knownMissingUntil.remove(uuid);
+        }
+        return data;
+    }
+
+    /**
+     * Like {@link #get}, but for checks that must not silently pass (mutes, ignores): if storage can't be read and
+     * nothing is cached, this throws instead of returning null, which would look like a player with no record.
+     *
+     * @throws StorageException if the player's data can't be known right now
+     */
+    public PlayerData getForCheck(UUID uuid) {
+        if (!cache.needsRefresh(uuid)) {
+            final PlayerData cached = cache.peek(uuid);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        final PlayerData data;
+        try {
+            data = storage.load(uuid);
+        } catch (StorageException unavailable) {
+            markUnavailable();
+            final PlayerData cached = cache.peek(uuid);
+            if (cached != null) {
+                return cached;
+            }
+            throw unavailable;
         }
         cache.put(uuid, data);
         if (data == null) {
@@ -227,6 +262,7 @@ public final class PlayerDataService {
     public void recordFeelingSent(UUID sender, String displayName) {
         storage.incrementGlobalSent(displayName);
         globalSent.merge(displayName, 1, Integer::sum);
+        sentHere.merge(displayName, 1, Integer::sum);
         if (sender != null) {
             storage.incrementSent(sender, displayName);
             cache.update(sender, d -> d.withSentIncremented(displayName));
@@ -241,6 +277,14 @@ public final class PlayerDataService {
     /** Non-blocking snapshot of the server-wide counters. */
     public Map<String, Integer> globalSentSnapshot() {
         return Map.copyOf(globalSent);
+    }
+
+    /**
+     * Non-blocking counters for metrics. With a shared database the stored totals are every server's, so each
+     * server reports only what was sent on it since startup, or the network would be counted once per server.
+     */
+    public Map<String, Integer> metricsSnapshot() {
+        return isSharedDatabase() ? Map.copyOf(sentHere) : globalSentSnapshot();
     }
 
     /** Blocking. May leave ignore lists and stats empty (see {@link PlayerStorage#listAll()}). */

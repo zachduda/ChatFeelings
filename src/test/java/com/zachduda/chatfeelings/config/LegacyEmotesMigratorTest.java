@@ -78,6 +78,29 @@ class LegacyEmotesMigratorTest {
     }
 
     @Test
+    void feelingsThatCantBeSavedStayInEmotes() throws Exception {
+        final File feelings = new File(dir, "Feelings");
+        assertTrue(new File(feelings, "party.yml.tmp").mkdirs()); // makes the atomic save of party.yml fail
+        Files.writeString(new File(dir, "emotes.yml").toPath(), """
+                Version: 9
+                Feelings:
+                  Party:
+                    Msgs:
+                      Sender: party time
+                  Dance:
+                    Msgs:
+                      Sender: dance time
+                """, StandardCharsets.UTF_8);
+
+        LegacyEmotesMigrator.migrate(dir, feelings);
+
+        final YamlConfiguration emotes = YamlConfiguration.loadConfiguration(new File(dir, "emotes.yml"));
+        assertEquals("party time", emotes.getString("Feelings.Party.Msgs.Sender"));
+        assertNull(emotes.get("Feelings.Dance"), "the one that was saved is removed");
+        assertTrue(new File(feelings, "dance.yml").exists());
+    }
+
+    @Test
     void noEmotesFileDoesNothing() {
         LegacyEmotesMigrator.migrate(dir, new File(dir, "Feelings"));
         assertFalse(new File(dir, "emotes.yml").exists());

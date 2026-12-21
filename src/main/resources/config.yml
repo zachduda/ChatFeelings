@@ -48,10 +48,13 @@ Other:
       Username: root
       Password: ""
       Use-SSL: false
+      # Lets the driver fetch the server's key to send the password when SSL is off (needed by MySQL 8's default
+      # login method). Someone able to intercept the connection could capture the password, so prefer Use-SSL: true.
+      Allow-Public-Key-Retrieval: true
       Table-Prefix: "cf_"
       # Extra JDBC URL parameters, ie: "serverTimezone=UTC"
       Properties: ""
-      # When the MySQL tables are empty, copy the existing Data folder into them on startup.
+      # The first time ChatFeelings connects to an empty database, copy the existing Data folder into it.
       Import-From-YAML: true
   Updates:
     Check: true

@@ -36,6 +36,8 @@ public class YamlStorage implements PlayerStorage {
     /** Lower-cased username -> UUID, built lazily so name lookups don't re-parse every file each time. */
     private final Map<String, UUID> nameIndex = new HashMap<>();
     private final Map<String, Long> nameIndexLastOn = new HashMap<>();
+    /** UUID -> the lower-cased name it's indexed under, so a login doesn't scan the whole index to unindex. */
+    private final Map<UUID, String> indexedNameOf = new HashMap<>();
     private volatile boolean nameIndexBuilt = false;
     /** Logins and deletes made while the index is being built, replayed over the scan once it's done. */
     private List<Runnable> indexChangesDuringBuild;
@@ -176,8 +178,12 @@ public class YamlStorage implements PlayerStorage {
         final String key = username.toLowerCase(Locale.ROOT);
         final Long existing = nameIndexLastOn.get(key);
         if (existing == null || lastOn >= existing) {
-            nameIndex.put(key, uuid);
+            final UUID previous = nameIndex.put(key, uuid);
+            if (previous != null && !previous.equals(uuid)) {
+                indexedNameOf.remove(previous);
+            }
             nameIndexLastOn.put(key, lastOn);
+            indexedNameOf.put(uuid, key);
         }
     }
 
@@ -229,30 +235,62 @@ public class YamlStorage implements PlayerStorage {
         return out;
     }
 
-    /** One file of a scan. Null if it's gone (ie: purged since the folder was listed) or incomplete. */
+    /** One file of a scan. Null if it's gone (ie: purged since the folder was listed), unreadable or incomplete. */
     PlayerData readForScan(File f) {
         synchronized (this) {
-            return f.exists() ? parse(YamlConfiguration.loadConfiguration(f)) : null;
+            if (!f.exists()) {
+                return null;
+            }
+            try {
+                return parse(read(f));
+            } catch (IOException | InvalidConfigurationException err) {
+                Log.debug("Skipping " + f.getName() + ": " + err.getMessage());
+                return null;
+            }
+        }
+    }
+
+    private static YamlConfiguration read(File f) throws IOException, InvalidConfigurationException {
+        final YamlConfiguration yml = new YamlConfiguration();
+        yml.load(f);
+        return yml;
+    }
+
+    private void unindexFile(File f) {
+        final String name = f.getName();
+        try {
+            unindex(UUID.fromString(name.substring(0, name.length() - 4)));
+        } catch (IllegalArgumentException notAPlayerFile) {
+            // not named after a UUID, so it was never indexed
         }
     }
 
     private void unindex(UUID uuid) {
-        nameIndex.entrySet().removeIf(e -> {
-            if (e.getValue().equals(uuid)) {
-                nameIndexLastOn.remove(e.getKey());
-                return true;
-            }
-            return false;
-        });
+        final String key = indexedNameOf.remove(uuid);
+        if (key != null && uuid.equals(nameIndex.get(key))) {
+            nameIndex.remove(key);
+            nameIndexLastOn.remove(key);
+        }
     }
 
+    /**
+     * @throws StorageException if the file is there but couldn't be read (ie: locked by another program), so the
+     * player isn't mistaken for one without a record. A file that isn't valid YAML counts as no record.
+     */
     @Override
     public synchronized PlayerData load(UUID uuid) {
-        File f = playerFile(uuid);
+        final File f = playerFile(uuid);
         if (!f.exists()) {
             return null;
         }
-        return parse(YamlConfiguration.loadConfiguration(f));
+        try {
+            return parse(read(f));
+        } catch (InvalidConfigurationException invalid) {
+            Log.debug(f.getName() + " isn't valid YAML: " + invalid.getMessage());
+            return null;
+        } catch (IOException unreadable) {
+            throw new StorageException("Couldn't read " + f.getName(), unreadable);
+        }
     }
 
     @Override
@@ -433,7 +471,12 @@ public class YamlStorage implements PlayerStorage {
 
     @Override
     public synchronized boolean deleteIfUnchanged(UUID uuid, long expectedLastOn) {
-        final PlayerData current = load(uuid);
+        final PlayerData current;
+        try {
+            current = load(uuid);
+        } catch (StorageException unreadable) {
+            return false;
+        }
         if (current == null || current.getLastOn() != expectedLastOn) {
             return false;
         }
@@ -442,16 +485,30 @@ public class YamlStorage implements PlayerStorage {
     }
 
     /**
-     * Moves unreadable or incomplete player files into Data/invalid instead of deleting them, so a file that
-     * was damaged (ie: by a crash mid-save) can still be recovered by hand.
+     * Moves invalid or incomplete player files into Data/invalid instead of deleting them, so a file that was
+     * damaged (ie: by a crash mid-save) can still be recovered by hand. A file that can't be read right now is left
+     * alone, since it may only be locked by another program.
      */
     @Override
     public int cleanupInvalid() {
         int moved = 0;
         for (File f : playerFiles()) {
             synchronized (this) {
-                if (f.exists() && parse(YamlConfiguration.loadConfiguration(f)) == null && quarantine(f)) {
+                if (!f.exists()) {
+                    continue;
+                }
+                boolean invalid;
+                try {
+                    invalid = parse(read(f)) == null;
+                } catch (InvalidConfigurationException err) {
+                    invalid = true;
+                } catch (IOException unreadable) {
+                    Log.debug("Couldn't read " + f.getName() + ", leaving it in place: " + unreadable.getMessage());
+                    continue;
+                }
+                if (invalid && quarantine(f)) {
                     moved++;
+                    updateIndex(() -> unindexFile(f));
                 }
             }
         }

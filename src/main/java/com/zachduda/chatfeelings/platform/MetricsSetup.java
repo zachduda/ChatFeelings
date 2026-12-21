@@ -25,7 +25,7 @@ public final class MetricsSetup {
                 () -> plugin.getSettings().checkForUpdates() ? "Enabled" : "Disabled"));
         // Only built-in feelings are reported: custom feeling names are admin-chosen text.
         metrics.addCustomChart(new SimpleBarChart("feeling_usage", () -> {
-            final Map<String, Integer> sent = plugin.getPlayerData().globalSentSnapshot();
+            final Map<String, Integer> sent = plugin.getPlayerData().metricsSnapshot();
             final Map<String, Integer> usage = new HashMap<>();
             for (String name : BuiltinFeelings.NAMES) {
                 final String key = Text.capitalize(name);
