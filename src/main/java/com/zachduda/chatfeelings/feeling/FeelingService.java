@@ -16,6 +16,7 @@ import com.zachduda.chatfeelings.hook.VanishCheck;
 import com.zachduda.chatfeelings.platform.Scheduler;
 import com.zachduda.chatfeelings.storage.PlayerData;
 import com.zachduda.chatfeelings.storage.PlayerDataService;
+import com.zachduda.chatfeelings.storage.StorageException;
 import com.zachduda.chatfeelings.util.Cooldowns;
 import com.zachduda.chatfeelings.util.Log;
 import com.zachduda.chatfeelings.util.Text;
@@ -203,15 +204,24 @@ public final class FeelingService {
                 a.fail("Is-Muted");
                 return;
             }
-            final PlayerData own = data.get(sender);
-            if (own != null && own.isMuted()) {
-                Log.debug(a.sender.getName() + " tried to use /" + a.feeling.name() + ", but was muted (via CF).");
-                a.fail("Is-Muted");
-                return;
-            }
         }
 
-        final PlayerData targetData = data.get(target.getUniqueId());
+        final PlayerData own;
+        final PlayerData targetData;
+        try {
+            own = a.senderPlayer != null ? data.getForCheck(a.senderPlayer.getUniqueId()) : null;
+            targetData = data.getForCheck(target.getUniqueId());
+        } catch (StorageException unavailable) {
+            // Unknown mute or ignore state: refuse rather than let a muted or ignored player through.
+            Log.debug("Couldn't check player data for " + a.sender.getName() + "'s /" + a.feeling.name() + ": " + unavailable.getMessage());
+            a.fail("Storage-Unavailable");
+            return;
+        }
+        if (own != null && own.isMuted()) {
+            Log.debug(a.sender.getName() + " tried to use /" + a.feeling.name() + ", but was muted (via CF).");
+            a.fail("Is-Muted");
+            return;
+        }
         if (targetData != null) {
             if (a.senderPlayer != null && targetData.isIgnoring(a.senderPlayer.getUniqueId())) {
                 Log.debug("Not sending feeling to " + target.getName() + " because they are ignoring " + a.sender.getName());

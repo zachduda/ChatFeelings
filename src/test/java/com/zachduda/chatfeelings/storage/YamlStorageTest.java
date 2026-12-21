@@ -214,6 +214,39 @@ class YamlStorageTest {
     }
 
     @Test
+    void renamesAndDeletesKeepTheIndexInStep() {
+        final YamlStorage storage = new YamlStorage(dir);
+        storage.recordLogin(alice, "Steve", null, 1000L);
+        storage.recordLogin(bob, "Steve", null, 2000L);
+        assertEquals(bob, storage.findUUIDByName("steve"));
+        storage.recordLogin(alice, "Alex", null, 3000L);   // the previous owner renaming mustn't drop Bob
+        assertEquals(bob, storage.findUUIDByName("steve"));
+        assertEquals(alice, storage.findUUIDByName("alex"));
+        storage.recordLogin(bob, "Bobby", null, 4000L);
+        assertNull(storage.findUUIDByName("steve"));
+        storage.delete(alice);
+        assertNull(storage.findUUIDByName("alex"));
+    }
+
+    @Test
+    void unreadableFilesAreNotMistakenForMissingOrInvalid() throws Exception {
+        final YamlStorage storage = new YamlStorage(dir);
+        storage.recordLogin(alice, "Alice", null, 1000L);
+        final File f = new File(storage.getFolder(), alice + ".yml");
+        final File moved = new File(storage.getFolder(), "elsewhere");
+        assertTrue(f.renameTo(moved));
+        assertTrue(f.mkdir()); // reading a directory fails like a locked file would
+        try {
+            org.junit.jupiter.api.Assertions.assertThrows(StorageException.class, () -> storage.load(alice));
+        } finally {
+            assertTrue(f.delete());
+            assertTrue(moved.renameTo(f));
+        }
+        assertEquals(0, storage.cleanupInvalid());
+        assertNotNull(storage.load(alice));
+    }
+
+    @Test
     void filesFromOlderVersionsLoadWithSafeDefaults() throws Exception {
         final File folder = new File(dir, "Data");
         assertTrue(folder.mkdirs());

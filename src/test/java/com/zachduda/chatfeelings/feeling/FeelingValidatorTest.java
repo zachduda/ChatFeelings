@@ -97,6 +97,7 @@ class FeelingValidatorTest {
     void totalIsReserved() {
         // Its stats would land on Stats.Sent.Total, every player's overall count, and count each use twice.
         assertFalse(FeelingValidator.validateName("Total").isEmpty());
+        assertFalse(FeelingValidator.validateName("sent").isEmpty(), "%chatfeelings_total_sent% is taken");
     }
 
     @Test

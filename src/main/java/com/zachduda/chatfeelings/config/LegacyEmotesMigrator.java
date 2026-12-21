@@ -41,26 +41,34 @@ public final class LegacyEmotesMigrator {
         final ConfigurationSection legacy = emotes.getConfigurationSection("Feelings");
         if (legacy != null) {
             int migrated = 0;
+            int failed = 0;
             for (String key : legacy.getKeys(false)) {
                 final ConfigurationSection section = legacy.getConfigurationSection(key);
                 final File target = new File(feelingsFolder, key.toLowerCase(Locale.ROOT) + ".yml");
-                if (section == null || target.exists()) {
-                    continue; // never clobber a file that's already been split out
-                }
-                final YamlConfiguration out = new YamlConfiguration();
-                for (String path : section.getKeys(true)) {
-                    if (!section.isConfigurationSection(path)) {
-                        out.set(path, section.get(path));
+                if (section != null && !target.exists()) { // never clobber a file that's already been split out
+                    final YamlConfiguration out = new YamlConfiguration();
+                    for (String path : section.getKeys(true)) {
+                        if (!section.isConfigurationSection(path)) {
+                            out.set(path, section.get(path));
+                        }
                     }
-                }
-                if (YamlFiles.save(out, target)) {
+                    if (!YamlFiles.save(out, target)) {
+                        failed++;
+                        continue; // kept in emotes.yml for the next startup
+                    }
                     migrated++;
                 }
+                legacy.set(key, null);
             }
             if (migrated > 0) {
                 Log.notice("Migrated " + migrated + " feeling(s) out of emotes.yml and into the Feelings folder.");
             }
-            emotes.set("Feelings", null);
+            if (failed > 0) {
+                Log.warn(failed + " feeling(s) couldn't be saved to the Feelings folder, so they were left in emotes.yml."
+                        + " They'll be tried again on the next startup.");
+            } else {
+                emotes.set("Feelings", null);
+            }
             changed = true;
         }
 

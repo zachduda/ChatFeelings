@@ -110,11 +110,12 @@ public class Main extends JavaPlugin {
         feelingCommand = new FeelingCommand(feelingService);
         chatFeelingsCommand = new ChatFeelingsCommand(this, feedback, permissions);
         bind("chatfeelings", chatFeelingsCommand);
-        bind("feelings", new FeelingsListCommand(settingsSupplier, feelings, permissions, feedback));
+        registrar = new CommandRegistrar(this, morePaperLib, scheduler);
+        bind("feelings", new FeelingsListCommand(settingsSupplier, feelings, permissions, feedback,
+                f -> f.builtin() || registrar.isRegistered(f.name())));
         for (String name : BuiltinFeelings.NAMES) {
             bind(name, feelingCommand);
         }
-        registrar = new CommandRegistrar(this, morePaperLib, scheduler);
 
         registrar.sync(List.of(), feelingCommand, settings.cfAlias(), chatFeelingsCommand, getCommand("chatfeelings"), false);
         scheduler.globalNextTick(() -> registrar.sync(feelings.custom(), feelingCommand, settings.cfAlias(),

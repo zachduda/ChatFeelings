@@ -10,6 +10,8 @@ import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -148,7 +150,11 @@ public final class FeelingRegistry {
         for (File file : files) {
             final String base = file.getName().substring(0, file.getName().length() - 4);
             final String name = base.toLowerCase(Locale.ROOT);
-            if (BuiltinFeelings.isBuiltin(name) || BuiltinFeelings.RESERVED_UNRELEASED.contains(name)) {
+            if (BuiltinFeelings.isBuiltin(name)) {
+                warnIfShadowed(file, name);
+                continue;
+            }
+            if (BuiltinFeelings.RESERVED_UNRELEASED.contains(name)) {
                 continue;
             }
             final File existing = byName.putIfAbsent(name, file);
@@ -158,6 +164,23 @@ public final class FeelingRegistry {
             }
         }
         return byName;
+    }
+
+    /** On case-sensitive file systems "Hug.yml" is a different file from the "hug.yml" that /hug reads. */
+    private void warnIfShadowed(File file, String name) {
+        final File used = new File(folder, name + ".yml");
+        if (file.getName().equals(used.getName())) {
+            return;
+        }
+        try {
+            if (used.exists() && Files.isSameFile(file.toPath(), used.toPath())) {
+                return; // a case-insensitive file system: it's the same file
+            }
+        } catch (IOException err) {
+            Log.debug("Couldn't compare " + file.getName() + " with " + used.getName() + ": " + err);
+        }
+        Log.warn("Feelings/" + file.getName() + " is ignored: /" + name + " reads Feelings/" + used.getName()
+                + ". Move your changes into that file and remove " + file.getName() + ".");
     }
 
     private Feeling loadCustom(String name, File file) {
