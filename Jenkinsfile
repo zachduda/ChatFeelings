@@ -27,7 +27,7 @@ pipeline {
 
         stage('Build') {
             steps {
-                sh './mvnw -B -ntp -Dmaven.repo.local="$MAVEN_USER_HOME/repository" package'
+                sh './mvnw -B -ntp -Dmaven.repo.local="$MAVEN_USER_HOME/repository" clean package'
             }
         }
     }
