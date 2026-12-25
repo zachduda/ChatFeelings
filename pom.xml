@@ -58,6 +58,7 @@
                             <excludes>
                                 <exclude>META-INF/maven/**</exclude>
                                 <exclude>META-INF/MANIFEST.MF</exclude>
+                                <exclude>**/module-info.class</exclude>
                             </excludes>
                         </filter>
                     </filters>
@@ -167,7 +168,7 @@
         <dependency>
             <groupId>org.spigotmc</groupId>
             <artifactId>spigot-api</artifactId>
-            <version>26.3-R0.1-SNAPSHOT</version>
+            <version>26.4.1-R0.1-SNAPSHOT</version>
             <scope>provided</scope>
         </dependency>
         <dependency>
