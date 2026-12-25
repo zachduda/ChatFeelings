@@ -12,7 +12,7 @@ import java.util.Map;
 /**
  * Handles sounds with a failover to accept _ or .
  */
-public final class SoundResolver {
+public class SoundResolver {
     private volatile Map<String, Sound> byNormalizedName;
 
     public static boolean isSilent(String name) {

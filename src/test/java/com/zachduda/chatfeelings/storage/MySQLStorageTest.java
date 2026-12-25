@@ -14,7 +14,11 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -111,6 +115,29 @@ class MySQLStorageTest {
         assertTrue(url.contains("allowPublicKeyRetrieval=false"));
     }
 
+    /** MariaDB's driver only accepts its own prefix. */
+    @Test
+    void urlMatchesTheDriver() throws Exception {
+        final MySQLStorage storage = new MySQLStorage("localhost", 3306, "cf", "u", "p", false, "cf_", "");
+        final String mysql = storage.urlFor("com.mysql.cj.jdbc.Driver");
+        assertTrue(mysql.startsWith("jdbc:mysql://localhost:3306/cf?"));
+        assertTrue(mysql.contains("rewriteBatchedStatements=true"));
+        final String mariadb = storage.urlFor("org.mariadb.jdbc.Driver");
+        assertTrue(mariadb.startsWith("jdbc:mariadb://localhost:3306/cf?"));
+        assertTrue(mariadb.contains("rewriteBatchedStatements=false"));
+    }
+
+    @Test
+    void anUnreachableDatabaseIsNotAMissingPlayer() {
+        final MySQLStorage storage = new MySQLStorage("127.0.0.1", 1, "cf", "u", "p", false, "cf_", "");
+        assertThrows(StorageException.class, () -> storage.load(alice));
+        assertThrows(StorageException.class, () -> storage.findUUIDByName("Alice"));
+        assertThrows(StorageException.class, () -> storage.setMuted(alice, true));
+        assertThrows(StorageException.class, () -> storage.toggleIgnoring(alice, bob));
+        assertThrows(StorageException.class, storage::listAll);
+        assertFalse(storage.recordLogin(alice, "Alice", null, 1000L));
+    }
+
     @Test
     void unsafeHostAndDatabaseAreRejected() {
         assertThrows(IllegalArgumentException.class,
@@ -202,7 +229,7 @@ class MySQLStorageTest {
         mysql.importFromYaml(dir); // marks the database as set up
 
         final OutageJournal journal = new OutageJournal(dir);
-        final JournalingStorage fallback = new JournalingStorage(new YamlStorage(dir), journal);
+        final JournalingStorage fallback = new JournalingStorage(new YamlStorage(dir), journal, null);
         fallback.recordLogin(alice, "AliceOld", "2.2.2.2", 4000L); // older than MySQL's: name kept
         fallback.recordLogin(bob, "Bob", "3.3.3.3", 6000L);
         assertTrue(fallback.setMuted(bob, true));
@@ -211,9 +238,12 @@ class MySQLStorageTest {
         fallback.incrementSent(bob, "Hug");
         fallback.incrementSent(bob, "Hug");
         fallback.incrementGlobalSent("Hug");
+        final UUID stranger = UUID.randomUUID(); // no login recorded, so there's nothing to add these to
+        journal.append(OutageJournal.SENT, stranger.toString(), "Hug");
+        journal.append(OutageJournal.IGNORE, stranger.toString(), alice.toString(), "true");
         assertTrue(journal.exists());
 
-        StorageFactory.applyOutageJournal(mysql, journal, false);
+        StorageFactory.catchUp(mysql, new YamlConfiguration(), dir);
         assertFalse(journal.exists());
 
         assertEquals("Alice", mysql.load(alice).getUsername());
@@ -225,12 +255,98 @@ class MySQLStorageTest {
         assertEquals(2, b.getSent("Hug"));
         assertEquals(2, b.getTotalSent());
         assertEquals(1, mysql.getGlobalSent().get("Hug"));
+        assertNull(mysql.load(stranger));
+    }
+
+    @Test
+    void replayedChangesAddToWhatIsThere() throws Exception {
+        final MySQLStorage mysql = open();
+        for (UUID player : List.of(alice, bob)) {
+            mysql.recordLogin(player, "Player", null, 1L);
+            mysql.toggleIgnoring(player, alice);
+            mysql.incrementSent(player, "Hug");
+        }
+        final OutageJournal journal = new OutageJournal(dir);
+        final UUID carol = UUID.randomUUID();
+        for (UUID player : List.of(alice, bob, carol)) { // enough for the driver to send them as one statement
+            for (int i = 0; i < 3; i++) {
+                journal.append(OutageJournal.SENT, player.toString(), "Hug");
+                journal.append(OutageJournal.SENT, player.toString(), "Slap");
+            }
+            journal.append(OutageJournal.IGNORE, player.toString(), alice.toString(), "false");
+            journal.append(OutageJournal.IGNORE, player.toString(), bob.toString(), "true");
+            journal.append(OutageJournal.MUTE, player.toString(), "true");
+        }
+        journal.append(OutageJournal.LOGIN, carol.toString(), "Carol", "", "5"); // written last, still counted
+        mysql.replay(journal.read());
+
+        for (UUID player : List.of(alice, bob)) {
+            final PlayerData d = mysql.load(player);
+            assertEquals(Map.of("Hug", 4, "Slap", 3), d.getSentStats());
+            assertEquals(7, d.getTotalSent());
+            assertEquals(Set.of(bob.toString()), d.getIgnoring());
+            assertTrue(d.isMuted());
+        }
+        assertEquals(6, mysql.load(carol).getTotalSent());
+        assertTrue(mysql.load(carol).isMuted());
+    }
+
+    @Test
+    void aReplayThatDeadlocksIsTriedAgain() throws Exception {
+        final MySQLStorage mysql = open();
+        final OutageJournal journal = new OutageJournal(dir);
+        final List<String> both = Stream.of(alice, bob).map(UUID::toString).sorted().toList();
+        for (String player : both) {
+            mysql.recordLogin(UUID.fromString(player), "Player", null, 1L);
+            journal.append(OutageJournal.SENT, player, "Hug");
+        }
+        final OutageJournal.Changes changes = journal.read();
+        try (Connection other = raw(); Statement st = other.createStatement()) {
+            other.setAutoCommit(false);
+            for (int i = 0; i < 50; i++) { // MySQL undoes whichever changed less
+                st.execute("INSERT INTO " + prefix + "global_stats VALUES ('Other" + i + "', 1)");
+            }
+            st.execute("UPDATE " + prefix + "players SET ip = 'x' WHERE uuid = '" + both.get(1) + "'");
+            final CompletableFuture<Void> replay = CompletableFuture.runAsync(() -> {
+                try {
+                    mysql.replay(changes);
+                } catch (SQLException err) {
+                    throw new IllegalStateException(err);
+                }
+            });
+            Thread.sleep(500); // it has the first player now and waits for the second
+            st.execute("UPDATE " + prefix + "players SET ip = 'x' WHERE uuid = '" + both.get(0) + "'");
+            other.commit();
+            replay.get(20, TimeUnit.SECONDS);
+        }
+        for (String player : both) {
+            assertEquals(1, mysql.load(UUID.fromString(player)).getSent("Hug"));
+        }
+    }
+
+    @Test
+    void aFailedImportCanBeTriedAgain() throws Exception {
+        writeYamlPlayer(alice, "Alice", 4);
+        final MySQLStorage s = open();
+        sql("RENAME TABLE " + prefix + "global_stats TO " + prefix + "gone");
+        assertThrows(SQLException.class, () -> s.importFromYaml(dir));
+        sql("RENAME TABLE " + prefix + "gone TO " + prefix + "global_stats");
+        assertNull(s.load(alice));
+        assertEquals(1, s.importFromYaml(dir));
+        assertEquals("Alice", s.load(alice).getUsername());
     }
 
     @Test
     void droppedConnectionsAreRetried() throws Exception {
         final MySQLStorage s = open();
         s.recordLogin(alice, "Alice", null, 1L);
+        final List<CompletableFuture<PlayerData>> busy = new ArrayList<>();
+        for (int i = 0; i < 40; i++) { // so there's more than one connection to lose
+            busy.add(CompletableFuture.supplyAsync(() -> s.load(alice), task -> new Thread(task).start()));
+        }
+        for (CompletableFuture<PlayerData> load : busy) {
+            load.get(10, TimeUnit.SECONDS);
+        }
         final String user = env()[3];
         final List<Long> ids = new ArrayList<>();
         try (Connection c = raw(); Statement st = c.createStatement();
@@ -240,11 +356,13 @@ class MySQLStorageTest {
                 ids.add(rs.getLong(1));
             }
         }
-        for (long id : ids) {
-            try {
-                sql("KILL " + id);
-            } catch (SQLException alreadyGone) {
-                // fine
+        try (Connection c = raw(); Statement st = c.createStatement()) {
+            for (long id : ids) {
+                try {
+                    st.execute("KILL " + id);
+                } catch (SQLException alreadyGone) {
+                    // fine
+                }
             }
         }
         assertEquals("Alice", s.load(alice).getUsername());

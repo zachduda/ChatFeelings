@@ -3,19 +3,14 @@ package com.zachduda.chatfeelings.effect;
 import com.zachduda.chatfeelings.feeling.BuiltinFeelings;
 
 import java.util.Locale;
-import java.util.Set;
 
 /**
- * Names of the particle effects a feeling can use. They're named after the built-in feeling that uses them,
- * and any built-in feeling's name also works, so a custom feeling can say {@code Particle: kiss} to borrow
- * /kiss's hearts. Kept free of Bukkit classes so feeling files can be validated without touching the server.
+ * Names of the particle effects a feeling can use. Every built-in feeling has its own, so a custom feeling can say
+ * {@code Particle: kiss} to borrow /kiss's hearts. Kept free of Bukkit classes so feeling files can be validated
+ * without touching the server.
  */
 public final class ParticlePresets {
     public static final String NONE = "none";
-
-    public static final Set<String> ALL = Set.of(
-            "hug", "punch", "poke", "highfive", "facepalm", "yell", "bite", "shake", "murder",
-            "boi", "dab", "cry", "lick", "wave", "welcomeback");
 
     private ParticlePresets() {
     }
@@ -32,11 +27,7 @@ public final class ParticlePresets {
         if (value.isEmpty() || value.equals(NONE) || value.equals("off")) {
             return NONE;
         }
-        if (ALL.contains(value)) {
-            return value;
-        }
-        final BuiltinFeelings.Defaults builtin = BuiltinFeelings.get(value);
-        return builtin != null ? normalize(builtin.particle()) : null;
+        return BuiltinFeelings.isBuiltin(value) ? value : null;
     }
 
     public static boolean isValid(String configured) {

@@ -3,6 +3,7 @@ package com.zachduda.chatfeelings.api;
 import com.zachduda.chatfeelings.Main;
 import com.zachduda.chatfeelings.feeling.Feeling;
 import com.zachduda.chatfeelings.storage.PlayerData;
+import com.zachduda.chatfeelings.storage.StorageException;
 import com.zachduda.chatfeelings.util.Log;
 import com.zachduda.chatfeelings.util.Text;
 import org.bukkit.Bukkit;
@@ -28,6 +29,16 @@ public class ChatFeelingsAPI {
         }
     }
 
+    /** Null if nobody by that name has joined, or player data can't be reached right now. */
+    private static UUID findUUID(String username) {
+        try {
+            return plugin().getPlayerData().findUUID(username);
+        } catch (StorageException unavailable) {
+            Log.debug("[API] Couldn't look up " + username + ": " + unavailable.getMessage());
+            return null;
+        }
+    }
+
     /**
      * MUST USE ASYNC. Whether a player is muted, through ChatFeelings (/cf mute) or a supported punishment plugin.
      *
@@ -36,7 +47,7 @@ public class ChatFeelingsAPI {
      */
     public static boolean isMuted(String username) throws IllegalAccessException {
         requireAsync("isMuted()");
-        final UUID uuid = plugin().getPlayerData().findUUID(username);
+        final UUID uuid = findUUID(username);
         return uuid != null && mutedNow(uuid);
     }
 
@@ -71,7 +82,7 @@ public class ChatFeelingsAPI {
      * @param username the username to check
      */
     public static boolean hasPlayedBefore(String username) {
-        return plugin().getPlayerData().findUUID(username) != null;
+        return findUUID(username) != null;
     }
 
     /**
@@ -82,7 +93,7 @@ public class ChatFeelingsAPI {
      */
     public static boolean isBanned(String username) throws IllegalAccessException {
         requireAsync("isBanned()");
-        final UUID uuid = plugin().getPlayerData().findUUID(username);
+        final UUID uuid = findUUID(username);
         return uuid != null && plugin().getPunishments().findBan(uuid, null) != null;
     }
 
@@ -140,7 +151,7 @@ public class ChatFeelingsAPI {
 
     /** Recommended to use async. How many times a player sent a feeling. */
     public static int getSentStats(String name, String feeling) {
-        final UUID uuid = plugin().getPlayerData().findUUID(name);
+        final UUID uuid = findUUID(name);
         return uuid == null ? 0 : getSentStats(uuid, feeling);
     }
 
@@ -155,7 +166,7 @@ public class ChatFeelingsAPI {
 
     /** Recommended to use async. How many feelings a player has sent in total. */
     public static int getTotalFeelingsSent(String name) {
-        final UUID uuid = plugin().getPlayerData().findUUID(name);
+        final UUID uuid = findUUID(name);
         return uuid == null ? 0 : getTotalFeelingsSent(uuid);
     }
 
@@ -181,7 +192,7 @@ public class ChatFeelingsAPI {
         return usingAdvancedBans() || usingEssentials() || usingLiteBans();
     }
 
-    /** A read-only lsit of all available feeling's (lower-case). */
+    /** A read-only list of every feeling's name (lower-case). */
     public static List<String> getFeelingsList() {
         return plugin().getFeelings().names();
     }

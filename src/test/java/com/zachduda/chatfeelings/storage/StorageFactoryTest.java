@@ -4,12 +4,17 @@ import org.bukkit.configuration.file.YamlConfiguration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import javax.net.ssl.SSLHandshakeException;
 import java.io.File;
+import java.io.IOException;
+import java.net.ConnectException;
+import java.sql.SQLException;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class StorageFactoryTest {
     @TempDir
@@ -42,6 +47,22 @@ class StorageFactoryTest {
         assertThrows(IllegalArgumentException.class, () -> mysql(null));
         assertDoesNotThrow(() -> mysql(""));
         assertDoesNotThrow(() -> mysql("Survival_1_"));
+    }
+
+    private static void assertAdvice(String expected, Exception err) {
+        assertTrue(StorageFactory.advice(err).contains(expected), StorageFactory.advice(err));
+    }
+
+    @Test
+    void adviceFitsTheProblem() {
+        assertAdvice("can't be reached", new SQLException("x", "08S01", new ConnectException("Connection refused")));
+        assertAdvice("the console has the details", new SQLException("x", "08S01", new SSLHandshakeException("bad certificate")));
+        assertAdvice("the console has the details", new SQLException("Too many connections", "08004"));
+        assertAdvice("Check Username and Password", new SQLException("Access denied", "28000"));
+        assertAdvice("Check Database", new SQLException("Unknown database", "42000"));
+        assertAdvice("the console has the details", new IOException("couldn't read the journal"));
+        assertAdvice("Port must be between", assertThrows(IllegalArgumentException.class, () ->
+                new MySQLStorage("localhost", 0, "chatfeelings", "root", "", false, "", "")));
     }
 
     @Test

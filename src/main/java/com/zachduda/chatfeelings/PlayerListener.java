@@ -6,6 +6,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerCommandSendEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 
@@ -28,8 +29,8 @@ final class PlayerListener implements Listener {
         final UpdateChecker updates = plugin.getUpdateChecker();
         if (updates != null && updates.isOutdated() && plugin.getSettings().checkForUpdates()
                 && plugin.getPermissions().has(player, "chatfeelings.admin", true)) {
-            plugin.getFeedback().prefixed(player, "&#f4fcabUpdate Available &8› &7Download @ &fzduda.dev/cf &7("
-                    + plugin.getPluginVersion() + " → &f" + updates.getPostedVersion() + "&r&7)");
+            plugin.getFeedback().message(player, "Update-Available",
+                    "%current%", plugin.getPluginVersion(), "%latest%", updates.getPostedVersion());
         }
         if (player.getUniqueId().equals(DEVELOPER)) {
             plugin.getFeedback().send(player, "&7This server is running &fChatFeelings &6v" + plugin.getPluginVersion()
@@ -40,5 +41,10 @@ final class PlayerListener implements Listener {
     @EventHandler(priority = EventPriority.MONITOR)
     public void onQuit(PlayerQuitEvent event) {
         plugin.recordQuit(event.getPlayer());
+    }
+
+    @EventHandler
+    public void onCommandList(PlayerCommandSendEvent event) {
+        plugin.hideUnusableFeelings(event.getPlayer(), event.getCommands());
     }
 }

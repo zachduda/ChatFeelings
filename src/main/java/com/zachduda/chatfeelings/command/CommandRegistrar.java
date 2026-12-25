@@ -3,10 +3,12 @@ package com.zachduda.chatfeelings.command;
 import com.zachduda.chatfeelings.feeling.Feeling;
 import com.zachduda.chatfeelings.platform.Scheduler;
 import com.zachduda.chatfeelings.util.Log;
+import com.zachduda.chatfeelings.util.Text;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandMap;
 import org.bukkit.command.CommandSender;
+import org.bukkit.command.PluginCommand;
 import org.bukkit.command.PluginIdentifiableCommand;
 import org.bukkit.command.SimpleCommandMap;
 import org.bukkit.command.TabExecutor;
@@ -51,7 +53,9 @@ public final class CommandRegistrar {
     private final Scheduler scheduler;
     private final String fallbackPrefix;
     private final Map<String, Command> ours = new ConcurrentHashMap<>();
+    private final Map<String, HelpTopic> helpTopics = new HashMap<>();
     private final Set<String> addedPermissions = new HashSet<>();
+    private final List<String> refused = new ArrayList<>();
 
     private CommandMap commandMap;
     private Map<String, Command> knownCommands;
@@ -114,11 +118,13 @@ public final class CommandRegistrar {
      * @param cfCommand        the /chatfeelings command, which /cf forwards to. Null leaves /cf as it is if it
      *                         isn't registered yet (it's only removed if cfAlias is false).
      * @param notifyPlayers    true after startup, to refresh online players' command lists
+     * @return true if any command was added or removed
      */
-    public void sync(Collection<Feeling> customFeelings, TabExecutor feelingExecutor, boolean cfAlias,
-                     TabExecutor cfExecutor, Command cfCommand, boolean notifyPlayers) {
+    public boolean sync(Collection<Feeling> customFeelings, TabExecutor feelingExecutor, boolean cfAlias,
+                        TabExecutor cfExecutor, Command cfCommand, boolean notifyPlayers) {
+        refused.clear();
         if (!ready()) {
-            return;
+            return false;
         }
         final Map<String, Feeling> wanted = new HashMap<>();
         for (Feeling feeling : customFeelings) {
@@ -136,15 +142,19 @@ public final class CommandRegistrar {
             }
         }
         for (Feeling feeling : wanted.values()) {
-            if (!ours.containsKey(feeling.name())) {
-                final String description = feeling.description() != null
-                        ? feeling.description() : "A custom feeling added via the Feelings folder.";
-                if (register(new DynamicCommand(feeling.name(), description, "/" + feeling.name() + " <player>",
-                        feelingExecutor, null))) {
-                    permissionsChanged |= addPermission(feeling.name());
-                    added.add(feeling.name());
-                    changed = true;
+            final String description = feeling.description() != null
+                    ? Text.strip(feeling.description()) : "A custom feeling added via the Feelings folder.";
+            final Command existing = ours.get(feeling.name());
+            if (existing != null) {
+                if (!description.equals(existing.getDescription())) {
+                    existing.setDescription(description);
+                    addHelpTopic(existing);
                 }
+            } else if (register(new DynamicCommand(feeling.name(), description, "/" + feeling.name() + " <player>",
+                    feelingExecutor, null))) {
+                permissionsChanged |= addPermission(feeling.name());
+                added.add(feeling.name());
+                changed = true;
             }
         }
         if (cfAlias && !ours.containsKey(CF_ALIAS) && cfCommand != null
@@ -160,11 +170,15 @@ public final class CommandRegistrar {
             reapplyServerAliases(added);
             refreshPlayers();
         }
+        return changed;
     }
 
-    /**
-     * Reread/Build the Alias Map
-     */
+    /** The custom feelings the last {@link #sync} couldn't register, and why. */
+    public List<String> refused() {
+        return List.copyOf(refused);
+    }
+
+    /** Rebuilds commands.yml aliases that point to a command that was just added. */
     private void reapplyServerAliases(Collection<String> added) {
         if (added.isEmpty() || !(commandMap instanceof SimpleCommandMap simple)) {
             return;
@@ -192,8 +206,13 @@ public final class CommandRegistrar {
         final Command existing = commandMap.getCommand(label);
         if (existing != null && !isOurs(existing)) {
             final String owner = existing instanceof PluginIdentifiableCommand pic ? pic.getPlugin().getName() : "the server";
-            Log.warn("Couldn't register /" + label + ": that command already belongs to " + owner + ". "
-                    + (label.equals(CF_ALIAS) ? "Use /chatfeelings instead." : "Rename Feelings/" + label + ".yml to use it."));
+            final String problem = "/" + label + " already belongs to " + owner + ". ";
+            if (label.equals(CF_ALIAS)) {
+                Log.warn(problem + "Use /chatfeelings instead, or turn off Other.CF-Alias in config.yml.");
+            } else {
+                refused.add(problem + "Rename Feelings/" + label + ".yml to use it.");
+                Log.warn(refused.getLast());
+            }
             return false;
         }
         if (existing != null) {
@@ -212,7 +231,7 @@ public final class CommandRegistrar {
             return true;
         }
         return command instanceof PluginIdentifiableCommand pic && pic.getPlugin().getName().equals(plugin.getName())
-                && !(command instanceof org.bukkit.command.PluginCommand);
+                && !(command instanceof PluginCommand);
     }
 
     /** @return true if chatfeelings.all lost a child, so its holders need recalculating */
@@ -237,7 +256,9 @@ public final class CommandRegistrar {
             }
             removeStaleHelpTopic(command.getName());
             if (help.getHelpTopic("/" + command.getName()) == null) {
-                help.addTopic(new GenericCommandHelpTopic(command));
+                final HelpTopic topic = new GenericCommandHelpTopic(command);
+                help.addTopic(topic);
+                helpTopics.put(command.getName(), topic);
             }
         } catch (RuntimeException err) {
             Log.debug("Couldn't add a /help entry for /" + command.getName() + ": " + err);
@@ -248,7 +269,9 @@ public final class CommandRegistrar {
         try {
             final HelpMap help = Bukkit.getHelpMap();
             final HelpTopic existing = help.getHelpTopic("/" + label);
-            if (existing instanceof GenericCommandHelpTopic && !existing.canSee(Bukkit.getConsoleSender())) {
+            final HelpTopic known = helpTopics.remove(label);
+            if (existing != null && (existing == known
+                    || (existing instanceof GenericCommandHelpTopic && !existing.canSee(Bukkit.getConsoleSender())))) {
                 help.getHelpTopics().remove(existing);
             }
         } catch (RuntimeException err) {
@@ -266,6 +289,15 @@ public final class CommandRegistrar {
     /** Whether ChatFeelings registered this command, ie: a custom feeling whose name wasn't taken. Any thread. */
     public boolean isRegistered(String label) {
         return ours.containsKey(label);
+    }
+
+    /** Whether typing {@code label} runs a ChatFeelings command, instead of another plugin's with the same name. */
+    public boolean owns(String label) {
+        if (isRegistered(label)) {
+            return true;
+        }
+        final PluginCommand command = Bukkit.getPluginCommand(label);
+        return command != null && command.getPlugin().equals(plugin);
     }
 
     /** Removes everything this class registered. Called on disable. */
@@ -326,7 +358,7 @@ public final class CommandRegistrar {
      * Paper and Folia add commands to their tree as they're registered, and on Folia syncCommands would build
      * every player's tree here on the global thread, so there each player is refreshed on their own thread.
      */
-    private void refreshPlayers() {
+    public void refreshPlayers() {
         if (!scheduler.isFolia() && syncServerCommands()) {
             return;
         }

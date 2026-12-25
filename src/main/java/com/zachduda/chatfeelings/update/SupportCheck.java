@@ -16,13 +16,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Locale;
 
-/**
- * Tells admins whether their Minecraft version is supported by this ChatFeelings version, using the
- * supports/&lt;version&gt;.json file in the GitHub repository. It only logs: nothing about how the plugin
- * behaves depends on it, so an offline or firewalled server works exactly the same.
- * <p>
- * Released jars read these files from the master branch, so the supports/ folder must not be moved.
- */
 public final class SupportCheck {
     private static final String BASE_URL = "https://raw.githubusercontent.com/zachduda/ChatFeelings/master/supports/";
 
@@ -85,7 +78,7 @@ public final class SupportCheck {
             case "not_tested" -> Log.warn("Heads Up! This plugin hasn't been fully tested with " + dotted + " yet!");
             default -> {
                 Log.info("---------------------------------------------------");
-                Log.warn("This version is designed to work with " + string(json, "Latest") + "-" + string(json, "Oldest")
+                Log.warn("This version is designed to work with " + string(json, "Oldest") + " to " + string(json, "Latest")
                         + ". Expect some issues!");
                 Log.warn("While ChatFeelings may work with " + dotted + ", it is not supported.");
                 Log.info("If you continue, you understand that you will get no support, and");

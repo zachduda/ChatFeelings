@@ -6,24 +6,27 @@ import java.util.UUID;
 
 /**
  * YAML storage used while MySQL is configured but unreachable. Every change is also written to an
- * {@link OutageJournal}, which is copied into MySQL on the next startup that reaches it.
+ * {@link OutageJournal}, which is copied into MySQL once it can be reached (see {@link MySQLReconnect}).
  */
 final class JournalingStorage implements PlayerStorage {
     private final YamlStorage yaml;
     private final OutageJournal journal;
+    private final Exception cause;
 
-    JournalingStorage(YamlStorage yaml, OutageJournal journal) {
+    /** @param cause why MySQL couldn't be used */
+    JournalingStorage(YamlStorage yaml, OutageJournal journal, Exception cause) {
         this.yaml = yaml;
         this.journal = journal;
+        this.cause = cause;
     }
 
-    YamlStorage delegate() {
-        return yaml;
+    Exception cause() {
+        return cause;
     }
 
     @Override
     public String getName() {
-        return yaml.getName();
+        return yaml.getName() + " (MySQL unreachable)";
     }
 
     @Override
@@ -37,22 +40,32 @@ final class JournalingStorage implements PlayerStorage {
     }
 
     @Override
-    public void recordLogin(UUID uuid, String username, String ip, long lastOn) {
-        yaml.recordLogin(uuid, username, ip, lastOn);
-        journal.append(OutageJournal.LOGIN, uuid.toString(), username, ip, Long.toString(lastOn));
+    public boolean recordLogin(UUID uuid, String username, String ip, long lastOn) {
+        final boolean saved = yaml.recordLogin(uuid, username, ip, lastOn);
+        if (saved) {
+            journal.append(OutageJournal.LOGIN, uuid.toString(), username, ip, Long.toString(lastOn));
+        }
+        return saved;
     }
 
+    // The last entry decides when it's copied, so changing a setting and writing it down must not be interrupted.
+
     @Override
-    public boolean setMuted(UUID uuid, boolean muted) {
+    public synchronized boolean setMuted(UUID uuid, boolean muted) {
         final boolean saved = yaml.setMuted(uuid, muted);
         if (saved) {
+            final PlayerData known = yaml.load(uuid);
+            if (known != null) { // MySQL may not have a record to mute
+                journal.append(OutageJournal.LOGIN, uuid.toString(), known.getUsername(), known.getIp(),
+                        Long.toString(known.getLastOn()));
+            }
             journal.append(OutageJournal.MUTE, uuid.toString(), Boolean.toString(muted));
         }
         return saved;
     }
 
     @Override
-    public Boolean toggleAllowFeelings(UUID uuid) {
+    public synchronized Boolean toggleAllowFeelings(UUID uuid) {
         final Boolean allow = yaml.toggleAllowFeelings(uuid);
         if (allow != null) {
             journal.append(OutageJournal.ALLOW, uuid.toString(), allow.toString());
@@ -61,7 +74,7 @@ final class JournalingStorage implements PlayerStorage {
     }
 
     @Override
-    public Boolean toggleIgnoring(UUID owner, UUID target) {
+    public synchronized Boolean toggleIgnoring(UUID owner, UUID target) {
         final Boolean ignoring = yaml.toggleIgnoring(owner, target);
         if (ignoring != null) {
             journal.append(OutageJournal.IGNORE, owner.toString(), target.toString(), ignoring.toString());

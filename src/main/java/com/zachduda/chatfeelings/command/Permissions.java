@@ -11,7 +11,7 @@ import java.util.function.Supplier;
 /**
  * ChatFeelings' permission rules. The console and ops can do everything. When General.Use-Feeling-Permissions
  * is off, everyone may use the non-admin nodes (feelings, /cf stats, /cf ignore). chatfeelings.all covers
- * every feeling, custom ones included.
+ * every feeling, custom ones included. Otherwise, a node explicitly set to false wins, even for ops.
  */
 public final class Permissions {
     private static final String PREFIX = "chatfeelings.";
@@ -28,17 +28,17 @@ public final class Permissions {
         if (!(sender instanceof Player)) {
             return true;
         }
-        if (sender.hasPermission(node) || sender.isOp()) {
+        if (sender.hasPermission(node) || (!adminNode && !settings.get().useFeelingPermissions())) {
             return true;
         }
-        if (adminNode) {
+        if (sender.isPermissionSet(node)) {
             return false;
         }
-        if (!settings.get().useFeelingPermissions()) {
+        if (sender.isOp()) {
             return true;
         }
         // chatfeelings.all covers every feeling node (never admin nodes), custom feelings included.
-        return node.startsWith(PREFIX) && registry.isFeeling(node.substring(PREFIX.length()))
+        return !adminNode && node.startsWith(PREFIX) && registry.isFeeling(node.substring(PREFIX.length()))
                 && sender.hasPermission(PREFIX + "all");
     }
 

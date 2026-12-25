@@ -15,36 +15,31 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
-/**
- * The original storage format: one Data/&lt;uuid&gt;.yml file per player plus Data/global.yml.
- * <p>
- * Every change to a file holds the lock, so concurrent async tasks (ie: a feeling's stat update racing a quit's
- * last-on update) can't read-modify-write the same file and lose each other's changes. Scans of the whole folder
- * take the lock one file at a time, so a save never waits for more than one file to be read.
- * <p>
- * The server-wide counters are kept in memory and written to global.yml by {@link #flush} (every few seconds)
- * and {@link #close}, rather than rewriting the file for every feeling sent.
- */
 public class YamlStorage implements PlayerStorage {
     static final String GLOBAL_FILE = "global.yml";
     static final int FILE_VERSION = 2;
 
     private final File folder;
 
-    /** Lower-cased username -> UUID, built lazily so name lookups don't re-parse every file each time. */
+    // lcase username -> UUID
     private final Map<String, UUID> nameIndex = new HashMap<>();
+
     private final Map<String, Long> nameIndexLastOn = new HashMap<>();
-    /** UUID -> the lower-cased name it's indexed under, so a login doesn't scan the whole index to unindex. */
+
+    // UUID -> lcaase username
     private final Map<UUID, String> indexedNameOf = new HashMap<>();
+
     private volatile boolean nameIndexBuilt = false;
-    /** Logins and deletes made while the index is being built, replayed over the scan once it's done. */
     private List<Runnable> indexChangesDuringBuild;
     private final Object nameIndexBuildLock = new Object();
 
-    /** Server-wide counts not yet written to global.yml. */
     private final PendingCounts pendingGlobalSent = new PendingCounts();
+    private final Set<String> failing = ConcurrentHashMap.newKeySet();
 
     public YamlStorage(File dataFolder) {
         this.folder = new File(dataFolder, "Data");
@@ -67,7 +62,6 @@ public class YamlStorage implements PlayerStorage {
         return folder.exists() || folder.mkdirs();
     }
 
-    /** @return false if the file couldn't be written (already logged). */
     private boolean save(FileConfiguration fc, File f) {
         if (!ensureFolder()) {
             Log.warn("Unable to create the Data folder at " + folder.getPath());
@@ -75,23 +69,22 @@ public class YamlStorage implements PlayerStorage {
         }
         try {
             YamlFiles.writeAtomically(fc, f);
+            failing.remove(f.getName());
             return true;
         } catch (IOException err) {
-            Log.warn("Unable to save " + f.getName(), err);
+            problem("Unable to save ", f, err);
             return false;
         }
     }
 
-    /**
-     * Loads a player (or global stats) file to change it, decoding it the same lenient way the read path does.
-     * <ul>
-     *     <li>Missing file: a new, empty config.</li>
-     *     <li>File that isn't valid YAML: it's moved to Data/invalid (so an admin's hand edit with a typo can be
-     *     recovered), then a new, empty config if {@code freshIfMovedAside}, otherwise null.</li>
-     *     <li>Anything else (the file couldn't be read, or couldn't be moved aside): null, and the caller must not
-     *     write, so the file is never saved over.</li>
-     * </ul>
-     */
+    private void problem(String action, File f, IOException err) {
+        if (failing.add(f.getName())) {
+            Log.warn(action + f.getName(), err);
+        } else {
+            Log.debug(action + f.getName() + " (again): " + err);
+        }
+    }
+
     private YamlConfiguration loadForWrite(File f, boolean freshIfMovedAside) {
         if (!f.exists()) {
             return new YamlConfiguration();
@@ -104,12 +97,24 @@ public class YamlStorage implements PlayerStorage {
             Log.warn(f.getName() + " isn't valid YAML: " + invalid.getMessage());
             return quarantine(f) && freshIfMovedAside ? new YamlConfiguration() : null;
         } catch (IOException unreadable) {
-            Log.warn("Couldn't read " + f.getName() + ", so it wasn't changed: " + unreadable.getMessage());
-            return null;
+            problem("Unable to read ", f, unreadable);
+            throw new StorageException("Couldn't read " + f.getName(), unreadable);
         }
     }
 
-    /** Moves a player file into Data/invalid, keeping any earlier file of the same name. */
+    private synchronized <T> T edit(UUID uuid, Function<FileConfiguration, T> change) {
+        final File f = playerFile(uuid);
+        final FileConfiguration fc = f.exists() ? loadForWrite(f, false) : null;
+        if (fc == null) {
+            return null;
+        }
+        final T result = change.apply(fc);
+        if (!save(fc, f)) {
+            throw new StorageException("Couldn't save " + f.getName(), null);
+        }
+        return result;
+    }
+
     private boolean quarantine(File f) {
         final File invalidFolder = new File(folder, "invalid");
         if (!invalidFolder.exists() && !invalidFolder.mkdirs()) {
@@ -187,7 +192,6 @@ public class YamlStorage implements PlayerStorage {
         }
     }
 
-    /** Builds the name index once, without holding the lock for the whole scan. */
     private void ensureNameIndex() {
         if (nameIndexBuilt) {
             return;
@@ -214,7 +218,6 @@ public class YamlStorage implements PlayerStorage {
         }
     }
 
-    /** Applies a name change to the index, or queues it if the index is being built. Must hold the lock. */
     private void updateIndex(Runnable change) {
         if (nameIndexBuilt) {
             change.run();
@@ -223,7 +226,6 @@ public class YamlStorage implements PlayerStorage {
         }
     }
 
-    /** Every valid player file, each read while holding the lock but without holding it between files. */
     private List<PlayerData> scanPlayers() {
         final List<PlayerData> out = new ArrayList<>();
         for (File f : playerFiles()) {
@@ -235,7 +237,6 @@ public class YamlStorage implements PlayerStorage {
         return out;
     }
 
-    /** One file of a scan. Null if it's gone (ie: purged since the folder was listed), unreadable or incomplete. */
     PlayerData readForScan(File f) {
         synchronized (this) {
             if (!f.exists()) {
@@ -273,10 +274,6 @@ public class YamlStorage implements PlayerStorage {
         }
     }
 
-    /**
-     * @throws StorageException if the file is there but couldn't be read (ie: locked by another program), so the
-     * player isn't mistaken for one without a record. A file that isn't valid YAML counts as no record.
-     */
     @Override
     public synchronized PlayerData load(UUID uuid) {
         final File f = playerFile(uuid);
@@ -302,11 +299,16 @@ public class YamlStorage implements PlayerStorage {
     }
 
     @Override
-    public synchronized void recordLogin(UUID uuid, String username, String ip, long lastOn) {
+    public synchronized boolean recordLogin(UUID uuid, String username, String ip, long lastOn) {
         File f = playerFile(uuid);
-        final FileConfiguration fc = loadForWrite(f, true);
+        final FileConfiguration fc;
+        try {
+            fc = loadForWrite(f, true);
+        } catch (StorageException unreadable) {
+            return false;
+        }
         if (fc == null) {
-            return;
+            return false;
         }
 
         // Only set defaults for brand-new (or pre-mute-system) files, never reset an existing player's choices.
@@ -323,91 +325,64 @@ public class YamlStorage implements PlayerStorage {
         fc.set("IP", ip);
         fc.set("Username", username);
         fc.set("Last-On", lastOn);
-        save(fc, f);
+        final boolean saved = save(fc, f);
 
         updateIndex(() -> {
             unindex(uuid);
             indexName(username, uuid, lastOn);
         });
+        return saved;
     }
 
     @Override
-    public synchronized boolean setMuted(UUID uuid, boolean muted) {
-        File f = playerFile(uuid);
-        if (!f.exists()) {
-            return false;
-        }
-        FileConfiguration fc = loadForWrite(f, false);
-        if (fc == null) {
-            return false;
-        }
-        fc.set("Muted", muted);
-        save(fc, f);
-        return true;
+    public boolean setMuted(UUID uuid, boolean muted) {
+        return edit(uuid, fc -> {
+            fc.set("Muted", muted);
+            return true;
+        }) != null;
     }
 
     @Override
-    public synchronized Boolean toggleAllowFeelings(UUID uuid) {
-        File f = playerFile(uuid);
-        if (!f.exists()) {
-            return null;
-        }
-        FileConfiguration fc = loadForWrite(f, false);
-        if (fc == null) {
-            return null;
-        }
-        final boolean allow = !fc.getBoolean("Allow-Feelings", true);
-        fc.set("Allow-Feelings", allow);
-        save(fc, f);
-        return allow;
+    public Boolean toggleAllowFeelings(UUID uuid) {
+        return edit(uuid, fc -> {
+            final boolean allow = !fc.getBoolean("Allow-Feelings", true);
+            fc.set("Allow-Feelings", allow);
+            return allow;
+        });
     }
 
     @Override
-    public synchronized Boolean toggleIgnoring(UUID owner, UUID target) {
-        File f = playerFile(owner);
-        if (!f.exists()) {
-            return null;
-        }
-        FileConfiguration fc = loadForWrite(f, false);
-        if (fc == null) {
-            return null;
-        }
-        List<String> ignoring = new ArrayList<>(fc.getStringList("Ignoring"));
-        final String t = target.toString();
-        final boolean nowIgnoring;
-        if (ignoring.remove(t)) {
-            nowIgnoring = false;
-        } else {
-            ignoring.add(t);
-            nowIgnoring = true;
-        }
-        fc.set("Ignoring", ignoring);
-        save(fc, f);
-        return nowIgnoring;
+    public Boolean toggleIgnoring(UUID owner, UUID target) {
+        return edit(owner, fc -> {
+            final List<String> ignoring = new ArrayList<>(fc.getStringList("Ignoring"));
+            final boolean nowIgnoring = !ignoring.remove(target.toString());
+            if (nowIgnoring) {
+                ignoring.add(target.toString());
+            }
+            fc.set("Ignoring", ignoring);
+            return nowIgnoring;
+        });
     }
 
     @Override
-    public synchronized void incrementSent(UUID uuid, String capitalizedFeeling) {
-        File f = playerFile(uuid);
-        if (!f.exists()) {
-            return;
+    public void incrementSent(UUID uuid, String capitalizedFeeling) {
+        final String path = "Stats.Sent." + capitalizedFeeling;
+        try {
+            edit(uuid, fc -> {
+                fc.set(path, fc.getInt(path) + 1);
+                fc.set("Stats.Sent.Total", fc.getInt("Stats.Sent.Total") + 1);
+                return true;
+            });
+        } catch (StorageException notSaved) {
+            Log.debug("Didn't count a feeling sent by " + uuid + ": " + notSaved.getMessage());
         }
-        FileConfiguration fc = loadForWrite(f, false);
-        if (fc == null) {
-            return;
-        }
-        fc.set("Stats.Sent." + capitalizedFeeling, fc.getInt("Stats.Sent." + capitalizedFeeling) + 1);
-        fc.set("Stats.Sent.Total", fc.getInt("Stats.Sent.Total") + 1);
-        save(fc, f);
     }
 
-    /** Only counts in memory, without waiting for the file lock; {@link #flush} writes it out. */
     @Override
     public void incrementGlobalSent(String capitalizedFeeling) {
         pendingGlobalSent.add(capitalizedFeeling);
     }
 
-    /** What's in global.yml plus the counts not written yet. */
     @Override
     public synchronized Map<String, Integer> getGlobalSent() {
         final Map<String, Integer> out = readGlobalSent(new File(folder, GLOBAL_FILE));
@@ -415,25 +390,33 @@ public class YamlStorage implements PlayerStorage {
         return out;
     }
 
-    /** Adds the pending counts to global.yml in one write. If it can't be written they're kept for the next try. */
     @Override
     public synchronized void flush() {
         if (pendingGlobalSent.isEmpty()) {
             return;
         }
         final Map<String, Integer> batch = pendingGlobalSent.drain();
-        final File f = new File(folder, GLOBAL_FILE);
-        final FileConfiguration fc = loadForWrite(f, true);
-        if (fc != null) {
-            for (Map.Entry<String, Integer> e : batch.entrySet()) {
-                final String path = "Feelings.Sent." + e.getKey();
-                fc.set(path, fc.getInt(path) + e.getValue());
-            }
-            if (save(fc, f)) {
-                return;
-            }
+        if (!addGlobalSent(batch)) {
+            pendingGlobalSent.restore(batch);
         }
-        pendingGlobalSent.restore(batch);
+    }
+
+    private boolean addGlobalSent(Map<String, Integer> batch) {
+        final File f = new File(folder, GLOBAL_FILE);
+        final FileConfiguration fc;
+        try {
+            fc = loadForWrite(f, true);
+        } catch (StorageException unreadable) {
+            return false;
+        }
+        if (fc == null) {
+            return false;
+        }
+        for (Map.Entry<String, Integer> e : batch.entrySet()) {
+            final String path = "Feelings.Sent." + e.getKey();
+            fc.set(path, fc.getInt(path) + e.getValue());
+        }
+        return save(fc, f);
     }
 
     @Override
@@ -484,11 +467,6 @@ public class YamlStorage implements PlayerStorage {
         return true;
     }
 
-    /**
-     * Moves invalid or incomplete player files into Data/invalid instead of deleting them, so a file that was
-     * damaged (ie: by a crash mid-save) can still be recovered by hand. A file that can't be read right now is left
-     * alone, since it may only be locked by another program.
-     */
     @Override
     public int cleanupInvalid() {
         int moved = 0;

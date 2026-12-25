@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class YamlStorageTest {
@@ -144,6 +145,29 @@ class YamlStorageTest {
     }
 
     @Test
+    void aChangeThatCannotBeSavedIsReportedInsteadOfLookingDone() throws Exception {
+        final YamlStorage storage = new YamlStorage(dir);
+        assertTrue(storage.recordLogin(alice, "Alice", null, 1000L));
+        // A folder where the new data would be written makes the write fail, like a full disk would.
+        final File blocker = new File(dir, "Data/" + alice + ".yml.tmp");
+        assertTrue(new File(blocker, "in the way").mkdirs());
+        assertThrows(StorageException.class, () -> storage.setMuted(alice, true));
+        assertThrows(StorageException.class, () -> storage.toggleAllowFeelings(alice));
+        assertThrows(StorageException.class, () -> storage.toggleIgnoring(alice, bob));
+        assertFalse(storage.recordLogin(alice, "Alice", null, 2000L));
+        storage.incrementSent(alice, "Hug"); // stats aren't worth interrupting a feeling for
+
+        Files.delete(new File(blocker, "in the way").toPath());
+        Files.delete(blocker.toPath());
+        final PlayerData data = storage.load(alice);
+        assertFalse(data.isMuted());
+        assertTrue(data.isAllowingFeelings());
+        assertEquals(1000L, data.getLastOn());
+        assertTrue(storage.setMuted(alice, true));
+        assertTrue(storage.load(alice).isMuted());
+    }
+
+    @Test
     void deleteRemovesRecordAndNameIndex() {
         final YamlStorage storage = new YamlStorage(dir);
         storage.recordLogin(alice, "Alice", null, 1000L);
@@ -237,7 +261,7 @@ class YamlStorageTest {
         assertTrue(f.renameTo(moved));
         assertTrue(f.mkdir()); // reading a directory fails like a locked file would
         try {
-            org.junit.jupiter.api.Assertions.assertThrows(StorageException.class, () -> storage.load(alice));
+            assertThrows(StorageException.class, () -> storage.load(alice));
         } finally {
             assertTrue(f.delete());
             assertTrue(moved.renameTo(f));

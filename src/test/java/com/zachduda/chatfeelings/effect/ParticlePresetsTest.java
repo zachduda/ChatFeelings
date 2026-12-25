@@ -7,12 +7,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 class ParticlePresetsTest {
     @Test
-    void acceptsPresetsAndBuiltinFeelingNames() {
+    void acceptsBuiltinFeelingNames() {
         assertEquals("hug", ParticlePresets.normalize("HUG"));
-        assertEquals("hug", ParticlePresets.normalize("kiss"));   // /kiss uses /hug's hearts
-        assertEquals("punch", ParticlePresets.normalize("slap"));
-        assertEquals("murder", ParticlePresets.normalize("stab"));
-        assertEquals(ParticlePresets.NONE, ParticlePresets.normalize("scorn"));
+        assertEquals("kiss", ParticlePresets.normalize(" Kiss "));
     }
 
     @Test

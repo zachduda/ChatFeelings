@@ -1,45 +1,67 @@
 General:
+  # Show each feeling to the whole server instead of only to the two players.
   Global-Feelings:
     Enabled: false
     Broadcast-To-Console: true
+  # Stop players from using feelings on themselves.
   Prevent-Self-Feelings: true
+  # Feelings marked as "Violent" (like /slap) do a tiny bit of damage. They never kill.
   Violent-Command-Harm: true
+  # Players with chatfeelings.bypasscooldowns skip these.
   Cooldowns:
+    # Between feelings.
     Feelings:
       Enabled: true
       Seconds: 10
+    # Between ignoring players with /cf ignore (player).
     Ignoring:
       Enabled: true
       Seconds: 5
+    # Between looking at your ignore list with /cf ignore.
     Ignore-List:
       Enabled: true
       Seconds: 10
+  # Only allow feelings between players who are this close to each other.
   Radius:
     Enabled: false
-    Radius-In-Blocks: 35    
+    Radius-In-Blocks: 35
   Particles: true
   Sounds: true
+  # Suggest the right command when someone uses the wrong one.
   Extra-Help: true
+  # false = everyone can use every feeling, /cf stats and /cf ignore. true = they need the permission for each one.
   Use-Feeling-Permissions: false
+  # Worlds where players can't use feelings, ie: [lobby, world_nether]
   Disabled-Sending-Worlds: []
+  # Worlds where players can't be the target of a feeling.
   Disabled-Receiving-Worlds:
   - world_the_end
+  # Turn on if players join with older Minecraft versions. Replaces music discs used as a second sound.
   Multi-Version-Support: false
+  # Show nicknames in feeling messages. Needs PlaceholderAPI.
   Use-Nickname-Placeholder: false
   Nickname-Placeholder: "%essentials_nickname%"
+  # How many feelings /feelings shows on each page.
   Help-Page-Length: 6
 Other:
+  # Add /cf as a shorter way to type /chatfeelings.
   CF-Alias: true
   Vanished-Players:
+    # Treat vanished players as offline.
     Check: true
+    # Treat players with an invisibility potion as vanished too.
     Use-Legacy: false
+  # Muted players are never deleted, so their mute isn't lost.
   Player-Files:
+    # Delete the data of players who haven't joined in a while.
     Cleanup: true
     Cleanup-After-Days: 185
+    # Delete the data of banned players.
     Erase-If-Banned: true
   Storage:
     # Where player data (mutes, ignore lists & stats) is kept.
     # YAML = one file per player in the Data folder. MySQL = share data across servers (MariaDB works too).
+    # If MySQL can't be reached on startup, YAML is used until it can. Changes are then copied into MySQL.
     Type: YAML
     MySQL:
       Host: localhost
@@ -57,9 +79,14 @@ Other:
       # The first time ChatFeelings connects to an empty database, copy the existing Data folder into it.
       Import-From-YAML: true
   Updates:
+    # Look for new versions once a day and tell admins when they join.
     Check: true
+  # Send anonymous usage statistics to bStats.
   Metrics: true
+  # Show extra details in the console for troubleshooting.
   Debug: false
+  # Hide routine console messages. Warnings are always shown.
   Reduce-Console-Msgs: false
-LVU: "" # Do not touch
-Version: 8 # Do not touch
+# ChatFeelings uses these to keep this file up to date. Do not touch.
+LVU: ""
+Version: 9

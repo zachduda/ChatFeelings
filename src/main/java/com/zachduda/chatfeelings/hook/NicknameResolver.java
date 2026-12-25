@@ -22,8 +22,7 @@ public final class NicknameResolver {
 
     /** Applies the current settings. Called on startup and reload. */
     public void configure(Settings settings, Messages messages) {
-        final String console = messages.getIfSet("Console-Name");
-        consoleName = console != null ? console : "The Server";
+        consoleName = messages.get("Console-Name");
         placeholder = settings.nicknamePlaceholder();
         useNicknames = papiInstalled && settings.useNicknamePlaceholder() && placeholder != null && !placeholder.isBlank();
     }

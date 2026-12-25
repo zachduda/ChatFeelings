@@ -14,40 +14,49 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
-/** UTF-8 YAML loading/saving that reports parse errors instead of silently returning an empty config. */
 public final class YamlFiles {
+    private static final Pattern LINE = Pattern.compile("\\bline (\\d+), column");
+
     private YamlFiles() {
     }
 
-    /**
-     * @param config  the parsed file (empty if missing or unreadable)
-     * @param ok      false if the file exists but couldn't be parsed. Callers must not save over such a file,
-     *                or an admin's typo would wipe their customizations.
-     * @param existed whether the file was there at all
-     */
-    public record Loaded(YamlConfiguration config, boolean ok, boolean existed) {
+    public record Loaded(YamlConfiguration config, String problem, boolean existed) {
+        public boolean ok() {
+            return problem == null;
+        }
     }
 
     public static Loaded load(File file) {
         if (!file.exists()) {
-            return new Loaded(new YamlConfiguration(), true, false);
+            return new Loaded(new YamlConfiguration(), null, false);
         }
         YamlConfiguration yml = new YamlConfiguration();
         try {
             yml.loadFromString(decode(file, Files.readAllBytes(file.toPath())));
-            return new Loaded(yml, true, true);
-        } catch (IOException | InvalidConfigurationException err) {
+            return new Loaded(yml, null, true);
+        } catch (InvalidConfigurationException err) {
             Log.warn("Couldn't read " + file.getName() + ": " + err.getMessage());
-            return new Loaded(new YamlConfiguration(), false, true);
+            return new Loaded(new YamlConfiguration(), "has a formatting error" + nearLine(err.getMessage()), true);
+        } catch (IOException err) {
+            Log.warn("Couldn't read " + file.getName() + ": " + err);
+            return new Loaded(new YamlConfiguration(), "can't be opened", true);
         }
     }
 
-    /**
-     * Reads the file as UTF-8. A file saved in another encoding (ie: "ANSI" in a Windows editor) still loads, like it
-     * does in Bukkit, with the characters that aren't valid UTF-8 replaced. A copy of the original is kept since
-     * saving the file would write the replacements.
-     */
+    private static String nearLine(String parserMessage) {
+        final String message = parserMessage == null ? "" : parserMessage;
+        final boolean ranOut = message.contains("end of stream") || message.contains("stream end");
+        final Matcher matcher = LINE.matcher(message);
+        String line = null;
+        while (matcher.find() && (line == null || !ranOut)) {
+            line = matcher.group(1);
+        }
+        return line == null ? "" : " near line " + line;
+    }
+
     private static String decode(File file, byte[] bytes) {
         try {
             return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
@@ -64,7 +73,7 @@ public final class YamlFiles {
         }
     }
 
-    /** Sets a file header, falling back to the pre-1.18.1 API on older servers. */
+    // Sets a file header, falling back to the pre-1.18.1 API on older servers.
     @SuppressWarnings("deprecation")
     public static void setHeader(FileConfiguration config, List<String> lines) {
         try {
@@ -89,11 +98,18 @@ public final class YamlFiles {
         }
     }
 
-    /**
-     * Writes to a temporary file beside {@code file} and then moves it into place, so a crash or a full disk
-     * mid-save leaves the previous file intact. Bukkit's own save() empties the file before writing it. A symlinked
-     * file (ie: a config shared between servers) is written where the link points, so the link itself survives.
-     */
+    public static boolean saveIfChanged(FileConfiguration yml, File file) {
+        try {
+            if (file.exists() && Files.readString(file.toPath(), StandardCharsets.UTF_8).equals(yml.saveToString())) {
+                return true;
+            }
+        } catch (IOException unreadable) {
+            Log.debug("Couldn't compare " + file.getName() + " before saving it: " + unreadable);
+        }
+        return save(yml, file);
+    }
+
+    // Writes to tmp spot first to prevent problems if there's a crash or the process gets cutoff for some reason.
     public static void writeAtomically(FileConfiguration yml, File file) throws IOException {
         final Path target = Files.isSymbolicLink(file.toPath()) ? file.toPath().toRealPath() : file.toPath();
         final Path temp = target.resolveSibling(target.getFileName() + ".tmp");

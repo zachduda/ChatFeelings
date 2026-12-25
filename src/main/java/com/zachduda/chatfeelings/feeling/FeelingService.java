@@ -6,7 +6,6 @@ import com.zachduda.chatfeelings.api.FeelingRecieveEvent;
 import com.zachduda.chatfeelings.api.FeelingSendEvent;
 import com.zachduda.chatfeelings.command.Feedback;
 import com.zachduda.chatfeelings.command.Permissions;
-import com.zachduda.chatfeelings.config.Messages;
 import com.zachduda.chatfeelings.config.Settings;
 import com.zachduda.chatfeelings.effect.ParticleEffects;
 import com.zachduda.chatfeelings.hook.NicknameResolver;
@@ -23,6 +22,7 @@ import com.zachduda.chatfeelings.util.Text;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Sound;
+import org.bukkit.SoundCategory;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Event;
@@ -35,7 +35,6 @@ import java.util.function.Supplier;
 
 public final class FeelingService {
     private final Supplier<Settings> settings;
-    private final Supplier<Messages> messages;
     private final Scheduler scheduler;
     private final FeelingRegistry registry;
     private final PlayerDataService data;
@@ -47,12 +46,11 @@ public final class FeelingService {
     private final Feedback feedback;
     private final ParticleEffects particles;
 
-    public FeelingService(Supplier<Settings> settings, Supplier<Messages> messages, Scheduler scheduler,
+    public FeelingService(Supplier<Settings> settings, Scheduler scheduler,
                           FeelingRegistry registry, PlayerDataService data, Punishments punishments,
                           VanishCheck vanish, NicknameResolver names, Permissions permissions, Cooldowns cooldowns,
                           Feedback feedback, ParticleEffects particles) {
         this.settings = settings;
-        this.messages = messages;
         this.scheduler = scheduler;
         this.registry = registry;
         this.data = data;
@@ -87,18 +85,14 @@ public final class FeelingService {
             this.cooldownMillis = cooldownMillis;
         }
 
-        void fail(String messageKey) {
-            failWith(messages.get().get(messageKey));
-        }
-
-        void failWith(String message) {
+        void fail(String messageKey, String... placeholders) {
             releaseCooldown();
-            feedback.prefixed(sender, message);
+            feedback.message(sender, messageKey, placeholders);
             feedback.bass(sender);
         }
 
         void targetGone() {
-            failWith(messages.get().get("Player-Offline").replace("%player%", typedTarget));
+            fail("Player-Offline", "%player%", typedTarget);
         }
 
         void releaseCooldown() {
@@ -110,7 +104,6 @@ public final class FeelingService {
 
     public void send(CommandSender sender, String commandName, String[] args) {
         final Settings s = settings.get();
-        final Messages m = messages.get();
         final Feeling feeling = registry.get(commandName);
         if (feeling == null) {
             feedback.message(sender, "Emote-Disabled");
@@ -131,7 +124,7 @@ public final class FeelingService {
         if (holdsCooldown) {
             final long remaining = cooldowns.reserveFeeling(senderPlayer.getUniqueId(), now, cooldownMillis);
             if (remaining > 0) {
-                feedback.prefixed(sender, m.get("Cooldown-Active").replace("%time%", ((remaining + 999) / 1000) + "s"));
+                feedback.message(sender, "Cooldown-Active", "%time%", ((remaining + 999) / 1000) + "s");
                 feedback.bass(sender);
                 return;
             }
@@ -142,7 +135,7 @@ public final class FeelingService {
             attempt.fail("No-Player");
             return;
         }
-        if (senderPlayer != null && s.disabledSendingWorlds().contains(senderPlayer.getWorld().getName())) {
+        if (senderPlayer != null && !s.canSendIn(senderPlayer.getWorld().getName())) {
             attempt.fail("Sending-World-Disabled");
             return;
         }
@@ -154,18 +147,36 @@ public final class FeelingService {
             attempt.fail("Console-Not-Player");
             return;
         }
-        final Player target = Bukkit.getPlayer(args[0]);
+        final Player target = findTarget(sender, args[0]);
         if (target == null) {
             attempt.targetGone();
             return;
         }
-        if (s.preventSelfFeelings() && target.getName().equalsIgnoreCase(sender.getName())) {
-            attempt.failWith(m.get("Sender-Is-Target").replace("%command%", selfVerb(feeling.name())));
+        if (s.preventSelfFeelings() && target.equals(sender)) {
+            attempt.fail("Sender-Is-Target", "%command%", selfVerb(feeling.name()));
             return;
         }
 
         final Location senderLocation = senderPlayer != null && s.radiusEnabled() ? senderPlayer.getLocation() : null;
         scheduler.entity(target, () -> checkTarget(attempt, target, senderLocation), attempt::targetGone);
+    }
+
+    /** The player with that name, or else the closest match among the other players the sender can see. */
+    private static Player findTarget(CommandSender sender, String typed) {
+        final Player exact = Bukkit.getPlayerExact(typed);
+        if (exact != null) {
+            return exact;
+        }
+        final String start = typed.toLowerCase(Locale.ROOT);
+        Player closest = null;
+        for (Player online : Bukkit.getOnlinePlayers()) {
+            if (online.getName().toLowerCase(Locale.ROOT).startsWith(start) && !online.equals(sender)
+                    && (closest == null || online.getName().length() < closest.getName().length())
+                    && VanishCheck.visibleTo(sender, online)) {
+                closest = online;
+            }
+        }
+        return closest != null ? closest : Bukkit.getPlayer(typed);
     }
 
     private void checkTarget(Attempt a, Player target, Location senderLocation) {
@@ -174,23 +185,15 @@ public final class FeelingService {
             a.targetGone();
             return;
         }
-        if (s.disabledReceivingWorlds().contains(target.getWorld().getName())) {
+        if (!s.canReceiveIn(target.getWorld().getName())) {
             a.fail("Receiving-World-Disabled");
             return;
         }
-        if (senderLocation != null) {
-            final String outside = messages.get().get("Outside-Of-Radius")
-                    .replace("%player%", target.getName()).replace("%command%", a.feeling.name());
-            if (!target.getWorld().equals(senderLocation.getWorld())) {
-                a.failWith(outside);
-                return;
-            }
-            final double distance = senderLocation.distance(target.getLocation());
-            if (distance > s.radius()) {
-                Log.debug(a.sender.getName() + " was outside the radius of " + s.radius() + ". (They're " + distance + ")");
-                a.failWith(outside);
-                return;
-            }
+        if (senderLocation != null && (!target.getWorld().equals(senderLocation.getWorld())
+                || senderLocation.distance(target.getLocation()) > s.radius())) {
+            Log.debug(a.sender.getName() + " was outside the radius of " + s.radius() + " blocks.");
+            a.fail("Outside-Of-Radius", "%player%", target.getName(), "%command%", a.feeling.name());
+            return;
         }
         scheduler.async(() -> checkPlayerData(a, target));
     }
@@ -225,7 +228,7 @@ public final class FeelingService {
         if (targetData != null) {
             if (a.senderPlayer != null && targetData.isIgnoring(a.senderPlayer.getUniqueId())) {
                 Log.debug("Not sending feeling to " + target.getName() + " because they are ignoring " + a.sender.getName());
-                a.failWith(messages.get().get("Target-Is-Ignoring").replace("%player%", target.getName()));
+                a.fail("Target-Is-Ignoring", "%player%", target.getName());
                 return;
             }
             if (!targetData.isAllowingFeelings()) {
@@ -297,45 +300,26 @@ public final class FeelingService {
         final Settings s = settings.get();
         final String senderName = a.senderName != null ? a.senderName : names.displayName(a.sender);
         final String targetName = names.displayName(target); // on the target's own thread
-        if (s.globalFeelings()) {
-            final String global = Text.color(f.globalMessage().replace("%sender%", senderName).replace("%target%", targetName));
-            for (Player recipient : recipients) {
-                if (a.senderPlayer == null) {
-                    recipient.sendMessage(global);
-                    continue;
-                }
-                scheduler.entity(recipient, () -> {
-                    final FeelingGlobalNotifyEvent notify = new FeelingGlobalNotifyEvent(recipient, a.sender, target, f.displayName());
-                    call(notify);
-                    if (!notify.isCancelled()) {
-                        recipient.sendMessage(global);
-                    }
-                });
-            }
-            if (s.globalBroadcastToConsole()) {
-                Bukkit.getConsoleSender().sendMessage(global);
-            }
-        } else {
-            feedback.send(target, f.targetMessage().replace("%player%", senderName));
-            feedback.send(a.sender, f.senderMessage().replace("%player%", targetName));
+        if (!s.globalFeelings()) {
+            tell(target, f.targetMessage().replace("%player%", senderName));
+            tell(a.sender, f.senderMessage().replace("%player%", targetName));
+        } else if (!Feedback.isBlank(f.globalMessage())) {
+            tellEveryone(a, target, recipients, s,
+                    Text.color(f.globalMessage().replace("%sender%", senderName).replace("%target%", targetName)));
         }
 
         if (s.violentCommandHarm() && f.violent()) {
-            if (target.isSleeping()) {
-                Log.debug("Skipped damage to " + target.getName() + ", as they were sleeping.");
-            } else {
-                try {
-                    target.damage(0.01D);
-                } catch (RuntimeException err) {
-                    Log.debug("Unable to damage player " + target.getName() + ": " + err);
-                }
-            }
+            harm(target);
         }
         if (s.particles()) {
-            particles.play(target, f.particle());
+            particles.play(target, f.particle(), vanish.isConcealed(target));
+            if (a.senderPlayer != null && !a.senderPlayer.equals(target)) {
+                scheduler.entity(a.senderPlayer, () ->
+                        particles.playToSender(a.senderPlayer, f.particle(), vanish.isConcealed(a.senderPlayer)));
+            }
         }
         if (s.sounds()) {
-            playSounds(a, target, s);
+            playSounds(a.senderPlayer, a.feeling, target, s);
         }
         if (a.senderPlayer != null) {
             final UUID sender = a.senderPlayer.getUniqueId();
@@ -343,13 +327,57 @@ public final class FeelingService {
         }
     }
 
-    private void playSounds(Attempt a, Player target, Settings s) {
-        final FeelingSound first = a.feeling.sound1();
+    /** A message left blank in the feeling's file isn't sent. */
+    private void tell(CommandSender to, String message) {
+        if (!Feedback.isBlank(message)) {
+            feedback.send(to, message);
+        }
+    }
+
+    private void tellEveryone(Attempt a, Player target, List<Player> recipients, Settings s, String message) {
+        for (Player recipient : recipients) {
+            if (a.senderPlayer == null) {
+                recipient.sendMessage(message);
+                continue;
+            }
+            scheduler.entity(recipient, () -> {
+                final FeelingGlobalNotifyEvent notify =
+                        new FeelingGlobalNotifyEvent(recipient, a.sender, target, a.feeling.displayName());
+                call(notify);
+                if (!notify.isCancelled()) {
+                    recipient.sendMessage(message);
+                }
+            });
+        }
+        if (s.globalBroadcastToConsole()) {
+            Bukkit.getConsoleSender().sendMessage(message);
+        }
+    }
+
+    /** Hurts the target a tiny bit. On their last half heart they only flash red, so it never kills. */
+    private static void harm(Player target) {
+        if (target.isSleeping() || target.isDead()) {
+            return;
+        }
+        try {
+            if (target.getHealth() > 1) {
+                target.damage(0.01D);
+            } else {
+                target.playHurtAnimation(0);
+            }
+        } catch (RuntimeException err) {
+            Log.debug("Unable to damage player " + target.getName() + ": " + err);
+        }
+    }
+
+    private void playSounds(Player sender, Feeling feeling, Player target, Settings s) {
+        final Player alsoTo = target.equals(sender) ? null : sender; // once is enough for a feeling to yourself
+        final FeelingSound first = feeling.sound1();
         if (first.isPlayable()) {
             play(target, first.sound(), first.volume(), first.pitch());
-            playToSender(a, first.sound(), first.volume(), first.pitch());
+            playToSender(alsoTo, first);
         }
-        final FeelingSound second = a.feeling.sound2();
+        final FeelingSound second = feeling.sound2();
         if (second.isPlayable()) {
             final boolean musicDisc = second.name().toUpperCase(Locale.ROOT).contains("DISC");
             if (musicDisc && s.multiVersionSupport()) {
@@ -358,23 +386,22 @@ public final class FeelingService {
             } else {
                 play(target, second.sound(), second.volume(), second.pitch());
                 if (!musicDisc) {
-                    playToSender(a, second.sound(), second.volume(), second.pitch());
+                    playToSender(alsoTo, second);
                 }
             }
         }
     }
 
-    private void playToSender(Attempt a, Sound sound, float volume, float pitch) {
-        if (a.senderPlayer != null) {
-            final Player p = a.senderPlayer;
-            scheduler.entity(p, () -> play(p, sound, volume, pitch));
+    private void playToSender(Player sender, FeelingSound sound) {
+        if (sender != null) {
+            scheduler.entity(sender, () -> play(sender, sound.sound(), sound.volume(), sound.pitch()));
         }
     }
 
     /** Must run on {@code player}'s thread. */
     private static void play(Player player, Sound sound, float volume, float pitch) {
         try {
-            player.playSound(player.getLocation(), sound, volume, pitch);
+            player.playSound(player.getLocation(), sound, SoundCategory.PLAYERS, volume, pitch);
         } catch (RuntimeException err) {
             Log.debug("Couldn't play a feeling sound to " + player.getName() + ": " + err);
         }
@@ -393,6 +420,11 @@ public final class FeelingService {
             case "welcomeback" -> "welcome-back";
             case "yell" -> "yell at";
             case "cry" -> "cry on";
+            case "wave" -> "wave at";
+            case "dab" -> "dab on";
+            case "facepalm" -> "facepalm at";
+            case "boi" -> "inhale at";
+            case "sus" -> "be suspicious of";
             default -> feeling;
         };
     }

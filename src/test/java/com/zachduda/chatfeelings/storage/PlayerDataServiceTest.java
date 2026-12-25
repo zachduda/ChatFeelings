@@ -4,7 +4,16 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
+import java.io.IOException;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -12,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PlayerDataServiceTest {
@@ -75,7 +85,9 @@ class PlayerDataServiceTest {
                 return real.load(uuid);
             }
             public UUID findUUIDByName(String username) { return real.findUUIDByName(username); }
-            public void recordLogin(UUID uuid, String username, String ip, long lastOn) { real.recordLogin(uuid, username, ip, lastOn); }
+            public boolean recordLogin(UUID uuid, String username, String ip, long lastOn) {
+                return !down[0] && real.recordLogin(uuid, username, ip, lastOn);
+            }
             public boolean setMuted(UUID uuid, boolean muted) { return real.setMuted(uuid, muted); }
             public Boolean toggleAllowFeelings(UUID uuid) { return real.toggleAllowFeelings(uuid); }
             public Boolean toggleIgnoring(UUID owner, UUID target) { return real.toggleIgnoring(owner, target); }
@@ -109,6 +121,35 @@ class PlayerDataServiceTest {
         service.prefetch(bob, task -> runs.incrementAndGet());
         assertEquals(0, runs.get(), "placeholders back off for a few seconds after a storage error");
         assertNotNull(service.load(alice), "direct reads work again as soon as storage is back");
+    }
+
+    /** Otherwise a new player who joins during an outage has no data (stats, ignores) until they rejoin. */
+    @Test
+    void aLoginThatCouldNotBeSavedIsSavedOnceStorageIsBack() {
+        final YamlStorage real = new YamlStorage(dir);
+        final boolean[] down = {true};
+        final PlayerDataService service = new PlayerDataService(flaky(real, down));
+        service.markOnline(alice);
+        service.recordLogin(alice, "Alice", null, 1000L);
+        service.recordLogin(bob, "Bob", null, 1000L);
+        service.flush();
+        assertNull(real.load(alice));
+
+        down[0] = false;
+        service.flush();
+        assertEquals("Alice", real.load(alice).getUsername());
+        assertEquals("Bob", real.load(bob).getUsername());
+
+        real.delete(bob);
+        service.flush();
+        assertNull(real.load(bob), "each login is only saved once");
+    }
+
+    @Test
+    void decisionsAreNotMadeWithoutData() {
+        final boolean[] down = {true};
+        final PlayerDataService service = new PlayerDataService(flaky(new YamlStorage(dir), down));
+        assertThrows(StorageException.class, () -> service.load(alice), "not the same as a player who never joined");
     }
 
     @Test
@@ -228,5 +269,185 @@ class PlayerDataServiceTest {
         final PlayerDataService yaml = new PlayerDataService(new YamlStorage(dir));
         yaml.recordFeelingSent(null, "Hug");
         assertEquals(1, yaml.metricsSnapshot().get("Hug"));
+    }
+
+    /** Like after a startup without MySQL. */
+    private PlayerDataService onFallback() {
+        return new PlayerDataService(new JournalingStorage(new YamlStorage(dir), new OutageJournal(dir), new SQLException("down")));
+    }
+
+    /** Stands in for MySQL, so these tests need no database. */
+    private YamlStorage target() {
+        return new YamlStorage(new File(dir, "target"));
+    }
+
+    private void copyJournal(PlayerStorage to) throws IOException {
+        final OutageJournal journal = new OutageJournal(dir);
+        final OutageJournal.Changes changes = journal.read();
+        changes.logins.forEach((uuid, login) -> to.recordLogin(UUID.fromString(uuid), login.username(), login.ip(), login.lastOn()));
+        changes.muted.forEach((uuid, muted) -> to.setMuted(UUID.fromString(uuid), muted));
+        changes.sent.forEach((uuid, sent) -> sent.forEach((feeling, count) -> {
+            for (int i = 0; i < count; i++) {
+                to.incrementSent(UUID.fromString(uuid), feeling);
+            }
+        }));
+        changes.global.forEach((feeling, count) -> {
+            for (int i = 0; i < count; i++) {
+                to.incrementGlobalSent(feeling);
+            }
+        });
+        journal.archive();
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(10, TimeUnit.SECONDS));
+        } catch (InterruptedException err) {
+            throw new IllegalStateException(err);
+        }
+    }
+
+    @Test
+    void nothingIsLostWhenMovingWhilePlayersSendFeelings() throws Exception {
+        final PlayerDataService service = onFallback();
+        final YamlStorage mysql = target();
+        service.recordLogin(alice, "Alice", null, 1000L);
+        final int threads = 4;
+        final int each = 150;
+        final CountDownLatch halfway = new CountDownLatch(threads * each / 2);
+        final List<CompletableFuture<Void>> players = new ArrayList<>();
+        for (int t = 0; t < threads; t++) {
+            players.add(CompletableFuture.runAsync(() -> {
+                for (int i = 0; i < each; i++) {
+                    service.recordFeelingSent(alice, "Hug");
+                    halfway.countDown();
+                }
+            }, task -> new Thread(task).start()));
+        }
+        await(halfway);
+        assertTrue(service.replaceFallback(mysql, () -> copyJournal(mysql)));
+        for (CompletableFuture<Void> player : players) {
+            player.get(20, TimeUnit.SECONDS);
+        }
+        assertFalse(service.isFallback());
+        assertEquals(threads * each, mysql.load(alice).getSent("Hug"));
+        assertEquals(Map.of("Hug", threads * each), mysql.getGlobalSent());
+        assertEquals(threads * each, service.globalSent("Hug"));
+        assertFalse(new OutageJournal(dir).exists());
+    }
+
+    @Test
+    void onlySavesWaitForAMove() throws Exception {
+        final PlayerDataService service = onFallback();
+        final YamlStorage mysql = target();
+        for (UUID uuid : List.of(alice, bob)) {
+            service.recordLogin(uuid, "Player", null, 1000L);
+        }
+        service.markOnline(alice);
+        final CountDownLatch copying = new CountDownLatch(1);
+        final CountDownLatch finish = new CountDownLatch(1);
+        final CompletableFuture<Boolean> move = CompletableFuture.supplyAsync(() -> {
+            try {
+                return service.replaceFallback(mysql, () -> {
+                    copyJournal(mysql);
+                    copying.countDown();
+                    await(finish);
+                });
+            } catch (SQLException | IOException err) {
+                throw new IllegalStateException(err);
+            }
+        });
+        await(copying);
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+            assertNotNull(service.get(alice));
+            assertNotNull(service.getForCheck(alice));
+            assertNotNull(service.loadOnline(alice));
+            assertNotNull(service.load(bob));
+            service.flush();
+        });
+        assertNull(service.peek(bob), "the old data isn't cached");
+        final CompletableFuture<Boolean> mute = CompletableFuture.supplyAsync(() -> service.setMuted(bob, true));
+        Thread.sleep(100);
+        assertFalse(mute.isDone());
+
+        finish.countDown();
+        assertTrue(move.get(10, TimeUnit.SECONDS));
+        assertTrue(mute.get(10, TimeUnit.SECONDS));
+        assertTrue(mysql.load(bob).isMuted());
+        assertNotNull(service.peek(alice), "players who joined meanwhile are loaded");
+    }
+
+    @Test
+    void whatMySQLHasReplacesTheOldDataAfterAMove() throws Exception {
+        final PlayerDataService service = onFallback();
+        final YamlStorage mysql = target();
+        mysql.recordLogin(alice, "Alice", null, 1L);
+        mysql.setMuted(alice, true);
+        mysql.recordLogin(bob, "Bob", null, 1L);
+        mysql.incrementGlobalSent("Slap");
+        service.recordLogin(alice, "Alice", null, 1000L);
+        service.recordFeelingSent(null, "Hug");
+        service.markOnline(alice);
+        service.loadOnline(alice);
+        service.prefetch(bob, Runnable::run); // now known to be missing
+        assertFalse(service.getForCheck(alice).isMuted());
+
+        assertTrue(service.replaceFallback(mysql, () -> { }));
+        assertTrue(service.peek(alice).isMuted());
+        assertTrue(service.getForCheck(alice).isMuted());
+        assertEquals(Map.of("Slap", 1), service.globalSentSnapshot());
+        service.prefetch(bob, Runnable::run);
+        assertNotNull(service.peek(bob));
+        assertFalse(service.replaceFallback(target(), () -> { }), "only the fallback is replaced");
+    }
+
+    @Test
+    void aMoveThatFailsChangesNothing() throws Exception {
+        final PlayerDataService service = onFallback();
+        final YamlStorage mysql = target();
+        service.recordLogin(alice, "Alice", null, 1000L);
+        assertThrows(SQLException.class, () -> service.replaceFallback(mysql, () -> {
+            throw new SQLException("lost the connection");
+        }));
+        assertTrue(service.isFallback());
+        assertTrue(service.setMuted(alice, true));
+
+        assertTrue(service.replaceFallback(mysql, () -> copyJournal(mysql)));
+        assertTrue(mysql.load(alice).isMuted());
+    }
+
+    @Test
+    void shuttingDownWaitsForAMoveAndCallsOffALaterOne() throws Exception {
+        final AtomicInteger closed = new AtomicInteger();
+        final YamlStorage mysql = new YamlStorage(new File(dir, "target")) {
+            @Override
+            public void close() {
+                closed.incrementAndGet();
+                super.close();
+            }
+        };
+        final PlayerDataService service = onFallback();
+        final CountDownLatch copying = new CountDownLatch(1);
+        final CompletableFuture<Void> shutdown = CompletableFuture.runAsync(() -> {
+            await(copying);
+            service.close();
+        });
+        assertTrue(service.replaceFallback(mysql, () -> {
+            copying.countDown();
+            final long until = System.currentTimeMillis() + 200L;
+            while (!service.isClosed() || System.currentTimeMillis() < until) {
+                Thread.onSpinWait();
+            }
+            assertFalse(shutdown.isDone());
+            assertEquals(0, closed.get());
+        }));
+        shutdown.get(10, TimeUnit.SECONDS);
+        assertTrue(closed.get() > 0);
+
+        final PlayerDataService stopped = onFallback();
+        stopped.close();
+        assertFalse(stopped.replaceFallback(target(), () -> {
+            throw new SQLException("shouldn't be copied");
+        }));
     }
 }

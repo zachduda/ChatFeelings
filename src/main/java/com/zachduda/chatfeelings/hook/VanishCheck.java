@@ -1,6 +1,7 @@
 package com.zachduda.chatfeelings.hook;
 
 import com.zachduda.chatfeelings.config.Settings;
+import org.bukkit.GameMode;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.metadata.MetadataValue;
@@ -24,21 +25,32 @@ public final class VanishCheck {
      * from someone, ie: by a lobby's "hide players" item, can still receive feelings. Reads the target's
      * metadata and potion effects, so call it on the target's thread.
      */
-    @SuppressWarnings("deprecation") // the "vanished" metadata is what vanish plugins still set
     public boolean isVanished(Player target) {
         final Settings s = settings.get();
-        if (!s.vanishCheck()) {
-            return false;
-        }
-        if (punishments.isVanishedInEssentials(target.getUniqueId())) {
+        return s.vanishCheck() && (hidByPlugin(target)
+                || (s.vanishUseLegacy() && target.hasPotionEffect(PotionEffectType.INVISIBILITY)));
+    }
+
+    /**
+     * Whether other players can't see {@code player} right now, so particles around them would give them away.
+     * Call it on the player's thread.
+     */
+    public boolean isConcealed(Player player) {
+        return player.isInvisible() || player.hasPotionEffect(PotionEffectType.INVISIBILITY)
+                || player.getGameMode() == GameMode.SPECTATOR || hidByPlugin(player);
+    }
+
+    @SuppressWarnings("deprecation") // the "vanished" metadata is what vanish plugins still set
+    private boolean hidByPlugin(Player player) {
+        if (punishments.isVanishedInEssentials(player.getUniqueId())) {
             return true;
         }
-        for (MetadataValue meta : target.getMetadata("vanished")) {
+        for (MetadataValue meta : player.getMetadata("vanished")) {
             if (meta.asBoolean()) {
                 return true;
             }
         }
-        return s.vanishUseLegacy() && target.hasPotionEffect(PotionEffectType.INVISIBILITY);
+        return false;
     }
 
     /** Cheap check for tab-completion: hide players the viewer can't see. */

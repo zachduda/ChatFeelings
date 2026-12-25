@@ -27,6 +27,29 @@ class SettingsTest {
     }
 
     @Test
+    void aRadiusThatWouldBlockEveryoneIsOff() {
+        final YamlConfiguration c = new YamlConfiguration();
+        c.set("General.Radius.Enabled", true);
+        assertTrue(Settings.from(c).radiusEnabled());
+        for (double radius : new double[]{0, -5}) {
+            c.set("General.Radius.Radius-In-Blocks", radius);
+            assertFalse(Settings.from(c).radiusEnabled(), radius + " blocks");
+        }
+    }
+
+    @Test
+    void worldNamesDoNotNeedTheRightCapitals() {
+        final YamlConfiguration c = new YamlConfiguration();
+        c.set("General.Disabled-Sending-Worlds", List.of("Lobby "));
+        c.set("General.Disabled-Receiving-Worlds", List.of("world_the_end"));
+        final Settings s = Settings.from(c);
+        assertFalse(s.canSendIn("lobby"));
+        assertTrue(s.canReceiveIn("lobby"));
+        assertFalse(s.canReceiveIn("World_The_End"));
+        assertTrue(s.canSendIn("World_The_End"));
+    }
+
+    @Test
     void cleanupUnderOneDayIsTurnedOffRatherThanDeletingEveryone() {
         for (int days : new int[]{0, -1}) {
             final YamlConfiguration c = new YamlConfiguration();

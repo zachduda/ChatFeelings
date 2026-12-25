@@ -1,47 +1,105 @@
 package com.zachduda.chatfeelings.storage;
 
+import com.zachduda.chatfeelings.util.Log;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
+import java.io.IOException;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
-/**
- * Player data access for the rest of the plugin: storage plus a cache in front of it. Methods documented as
- * blocking may read the disk or database, so call them from a background task.
- */
 public final class PlayerDataService {
-    /** With MySQL another server may change a player's mute/ignore state, so trust cached data briefly. */
     private static final long SHARED_STORAGE_MAX_AGE_MILLIS = 15_000L;
     private static final long MISSING_RETRY_MILLIS = 5 * 60_000L;
-    /** After a storage error, background prefetches (placeholders) wait this long before trying storage again. */
     private static final long UNAVAILABLE_RETRY_MILLIS = 10_000L;
+    private static final long SHARED_TOTALS_REFRESH_MILLIS = 60_000L;
+    private static final long CLOSE_WAIT_SECONDS = 10L;
 
-    private final PlayerStorage storage;
+    private volatile PlayerStorage storage;
     private final PlayerDataCache cache;
+
+    private final ReadWriteLock storageLock = new ReentrantReadWriteLock();
     private final long unavailableRetryMillis;
     private final Map<String, Integer> globalSent = new ConcurrentHashMap<>();
-    /** Feelings sent on this server since startup. */
+    private final Object globalSentLock = new Object();
+
     private final Map<String, Integer> sentHere = new ConcurrentHashMap<>();
-    /** Players looked up recently who have no record, so placeholders don't re-read storage for them. */
     private final Map<UUID, Long> knownMissingUntil = new ConcurrentHashMap<>();
     private final Set<UUID> prefetching = ConcurrentHashMap.newKeySet();
+    private final Map<UUID, Login> unsavedLogins = new ConcurrentHashMap<>();
     private volatile boolean closed = false;
     private volatile long unavailableUntil = 0L;
+    private volatile long nextTotalsRefresh = System.currentTimeMillis() + SHARED_TOTALS_REFRESH_MILLIS;
+
+    private record Login(String username, String ip, long lastOn) {
+    }
+
+    private interface Hold extends AutoCloseable {
+        @Override
+        void close();
+    }
+
+    // Trasnferring missing copies into the storage method that's not up-to-date
+    @FunctionalInterface
+    interface CatchUp {
+        void run() throws SQLException, IOException;
+    }
 
     public PlayerDataService(PlayerStorage storage) {
         this(storage, UNAVAILABLE_RETRY_MILLIS);
     }
 
-    /** For tests: lets the back-off after a storage error be shortened. */
     PlayerDataService(PlayerStorage storage, long unavailableRetryMillis) {
         this.storage = storage;
-        this.cache = new PlayerDataCache(storage instanceof MySQLStorage ? SHARED_STORAGE_MAX_AGE_MILLIS : 0L);
+        this.cache = new PlayerDataCache(maxCacheAge());
         this.unavailableRetryMillis = unavailableRetryMillis;
+    }
+
+    private long maxCacheAge() {
+        return isSharedDatabase() ? SHARED_STORAGE_MAX_AGE_MILLIS : 0L;
+    }
+
+    // Saving
+    private Hold hold() {
+        storageLock.readLock().lock();
+        return storageLock.readLock()::unlock;
+    }
+
+    private Hold tryHold() {
+        return storageLock.readLock().tryLock() ? storageLock.readLock()::unlock : null;
+    }
+
+    boolean replaceFallback(PlayerStorage mysql, CatchUp catchUp) throws SQLException, IOException {
+        storageLock.writeLock().lock();
+        try {
+            if (closed || !isFallback()) {
+                return false;
+            }
+            storage.flush();
+            catchUp.run();
+            storage.close();
+            storage = mysql;
+            cache.storageChanged(maxCacheAge());
+            knownMissingUntil.clear();
+            unavailableUntil = 0L;
+        } finally {
+            storageLock.writeLock().unlock();
+        }
+        if (closed) {
+            mysql.close(); // the shutdown didn't wait any longer
+            return true;
+        }
+        loadGlobalSent();
+        cache.online().forEach(this::loadOnline);
+        return true;
     }
 
     public PlayerStorage storage() {
@@ -52,45 +110,22 @@ public final class PlayerDataService {
         return storage instanceof MySQLStorage;
     }
 
-    /** Non-blocking: cached data or null. Safe from any thread, including for placeholders. */
+    public boolean isFallback() {
+        return storage instanceof JournalingStorage;
+    }
+
     public PlayerData peek(UUID uuid) {
         return cache.peek(uuid);
     }
 
-    /**
-     * Blocking: the player's data, from the cache when it's fresh enough, or null if they have no record. If
-     * storage can't be read right now, whatever is cached is returned (possibly old) rather than treating the
-     * player as unknown.
-     */
     public PlayerData get(UUID uuid) {
-        if (!cache.needsRefresh(uuid)) {
-            final PlayerData cached = cache.peek(uuid);
-            if (cached != null) {
-                return cached;
-            }
-        }
-        final PlayerData data;
         try {
-            data = storage.load(uuid);
+            return getForCheck(uuid);
         } catch (StorageException unavailable) {
-            markUnavailable();
-            return cache.peek(uuid);
+            return null;
         }
-        cache.put(uuid, data);
-        if (data == null) {
-            rememberMissing(uuid);
-        } else {
-            knownMissingUntil.remove(uuid);
-        }
-        return data;
     }
 
-    /**
-     * Like {@link #get}, but for checks that must not silently pass (mutes, ignores): if storage can't be read and
-     * nothing is cached, this throws instead of returning null, which would look like a player with no record.
-     *
-     * @throws StorageException if the player's data can't be known right now
-     */
     public PlayerData getForCheck(UUID uuid) {
         if (!cache.needsRefresh(uuid)) {
             final PlayerData cached = cache.peek(uuid);
@@ -98,30 +133,9 @@ public final class PlayerDataService {
                 return cached;
             }
         }
-        final PlayerData data;
-        try {
-            data = storage.load(uuid);
-        } catch (StorageException unavailable) {
-            markUnavailable();
-            final PlayerData cached = cache.peek(uuid);
-            if (cached != null) {
-                return cached;
-            }
-            throw unavailable;
-        }
-        cache.put(uuid, data);
-        if (data == null) {
-            rememberMissing(uuid);
-        } else {
-            knownMissingUntil.remove(uuid);
-        }
-        return data;
+        return load(uuid);
     }
 
-    /**
-     * Like {@link #get}, but cached data is used however old it is. For checks where a few seconds of staleness
-     * doesn't matter, so a shared database isn't re-read for every online player.
-     */
     public PlayerData getCached(UUID uuid) {
         final PlayerData cached = cache.peek(uuid);
         return cached != null ? cached : get(uuid);
@@ -139,11 +153,6 @@ public final class PlayerDataService {
         }
     }
 
-    /**
-     * Non-blocking: starts loading a player into the cache in the background, unless they're already cached,
-     * being loaded, were recently found to have no record, or storage failed in the last few seconds (so a
-     * scoreboard refreshing every second doesn't hammer an unreachable database). Used by placeholders.
-     */
     public void prefetch(UUID uuid, Executor executor) {
         if (cache.peek(uuid) != null || System.currentTimeMillis() < unavailableUntil) {
             return;
@@ -163,29 +172,35 @@ public final class PlayerDataService {
         }
     }
 
-    /**
-     * Blocking: always reads storage (for decisions like muting), refreshing the cache if the player is in it.
-     * Falls back to cached data if storage can't be read right now.
-     */
     public PlayerData load(UUID uuid) {
-        final PlayerData data;
-        try {
-            data = storage.load(uuid);
+        try (Hold hold = tryHold()) {
+            final PlayerData data = storage.load(uuid);
+            if (hold != null) {
+                cache.put(uuid, data);
+                if (data == null) {
+                    rememberMissing(uuid);
+                } else {
+                    knownMissingUntil.remove(uuid);
+                }
+            }
+            return data;
         } catch (StorageException unavailable) {
             markUnavailable();
-            return cache.peek(uuid);
+            final PlayerData cached = cache.peek(uuid);
+            if (cached != null) {
+                return cached;
+            }
+            throw unavailable;
         }
-        cache.put(uuid, data);
-        return data;
     }
 
-    /** Non-blocking: call from the join event, before any background loading for that player. */
+    // non-blocking
     public void markOnline(UUID uuid) {
         cache.markOnline(uuid);
         knownMissingUntil.remove(uuid);
     }
 
-    /** Non-blocking: call from the quit event. Drops the player from the cache. */
+    // non-blocking
     public void markOffline(UUID uuid) {
         cache.markOffline(uuid);
     }
@@ -194,14 +209,13 @@ public final class PlayerDataService {
         return cache.isOnline(uuid);
     }
 
-    /**
-     * Blocking: reads a player into the cache after they join, where they stay until they quit. Nothing is cached
-     * if they already left (ie: kicked during join) by the time the read finishes.
-     */
+    // blocking
     public PlayerData loadOnline(UUID uuid) {
-        try {
+        try (Hold hold = tryHold()) {
             final PlayerData data = storage.load(uuid);
-            cache.putIfOnline(uuid, data);
+            if (hold != null) {
+                cache.putIfOnline(uuid, data);
+            }
             return data;
         } catch (StorageException unavailable) {
             markUnavailable();
@@ -209,7 +223,7 @@ public final class PlayerDataService {
         }
     }
 
-    /** Blocking: an online player's UUID, or the most recently seen player with that name. */
+    // blocking
     public UUID findUUID(String name) {
         final Player online = Bukkit.getPlayerExact(name);
         if (online != null) {
@@ -218,115 +232,179 @@ public final class PlayerDataService {
         return storage.findUUIDByName(name);
     }
 
-    /** Blocking: the stored username, or null if the player has no record. */
+    // blocing, may be null
     public String findName(UUID uuid) {
         final PlayerData data = get(uuid);
         return data == null ? null : data.getUsername();
     }
 
-    /** Blocking. Creates the record for new players. */
+    // bloocking
     public void recordLogin(UUID uuid, String username, String ip, long lastOn) {
-        storage.recordLogin(uuid, username, ip, lastOn);
-        knownMissingUntil.remove(uuid);
-        cache.update(uuid, d -> d.withLogin(username, ip, lastOn));
+        try (Hold hold = hold()) {
+            if (!storage.recordLogin(uuid, username, ip, lastOn)) {
+                unsavedLogins.put(uuid, new Login(username, ip, lastOn));
+                return;
+            }
+            unsavedLogins.remove(uuid);
+            knownMissingUntil.remove(uuid);
+            cache.update(uuid, d -> d.withLogin(username, ip, lastOn));
+        }
     }
 
-    /** Blocking. @return false if the player has no record or it couldn't be saved. */
+    private void retryUnsavedLogins() {
+        for (Map.Entry<UUID, Login> e : unsavedLogins.entrySet()) {
+            final Login login = e.getValue();
+            if (!unsavedLogins.remove(e.getKey(), login)) {
+                continue;
+            }
+            recordLogin(e.getKey(), login.username(), login.ip(), login.lastOn());
+            if (unsavedLogins.containsKey(e.getKey())) {
+                return; // still down
+            }
+        }
+    }
+
+    // blocking
     public boolean setMuted(UUID uuid, boolean muted) {
-        final boolean saved = storage.setMuted(uuid, muted);
-        if (saved) {
-            cache.update(uuid, d -> d.withMuted(muted));
+        try (Hold hold = hold()) {
+            final boolean saved = storage.setMuted(uuid, muted);
+            if (saved) {
+                cache.update(uuid, d -> d.withMuted(muted));
+            }
+            return saved;
         }
-        return saved;
     }
 
-    /** Blocking. @return the new value, or null if the player has no record. */
+    // blocking
     public Boolean toggleAllowFeelings(UUID uuid) {
-        final Boolean allow = storage.toggleAllowFeelings(uuid);
-        if (allow != null) {
-            cache.update(uuid, d -> d.withAllowingFeelings(allow));
+        try (Hold hold = hold()) {
+            final Boolean allow = storage.toggleAllowFeelings(uuid);
+            if (allow != null) {
+                cache.update(uuid, d -> d.withAllowingFeelings(allow));
+            }
+            return allow;
         }
-        return allow;
     }
 
-    /** Blocking. @return true if now ignoring, false if not, null if the owner has no record. */
+    // blocking
     public Boolean toggleIgnoring(UUID owner, UUID target) {
-        final Boolean ignoring = storage.toggleIgnoring(owner, target);
-        if (ignoring != null) {
-            cache.update(owner, d -> d.withIgnoring(target, ignoring));
+        try (Hold hold = hold()) {
+            final Boolean ignoring = storage.toggleIgnoring(owner, target);
+            if (ignoring != null) {
+                cache.update(owner, d -> d.withIgnoring(target, ignoring));
+            }
+            return ignoring;
         }
-        return ignoring;
     }
 
-    /** Blocking. Counts a sent feeling for the server and, when a player sent it, for them. */
+    // blocking
     public void recordFeelingSent(UUID sender, String displayName) {
-        storage.incrementGlobalSent(displayName);
-        globalSent.merge(displayName, 1, Integer::sum);
-        sentHere.merge(displayName, 1, Integer::sum);
-        if (sender != null) {
-            storage.incrementSent(sender, displayName);
-            cache.update(sender, d -> d.withSentIncremented(displayName));
+        try (Hold hold = hold()) {
+            synchronized (globalSentLock) {
+                storage.incrementGlobalSent(displayName);
+                globalSent.merge(displayName, 1, Integer::sum);
+            }
+            sentHere.merge(displayName, 1, Integer::sum);
+            if (sender != null) {
+                storage.incrementSent(sender, displayName);
+                cache.update(sender, d -> d.withSentIncremented(displayName));
+            }
         }
     }
 
-    /** Blocking. Loads the server-wide counters once so metrics can read them without touching storage. */
+    // blocking
     public void loadGlobalSent() {
-        globalSent.putAll(storage.getGlobalSent());
+        synchronized (globalSentLock) {
+            try {
+                final Map<String, Integer> stored = storage.getGlobalSent();
+                globalSent.keySet().retainAll(stored.keySet());
+                globalSent.putAll(stored);
+            } catch (StorageException unavailable) {
+                Log.debug("Couldn't load the server-wide stats: " + unavailable.getMessage());
+            }
+        }
     }
 
-    /** Non-blocking snapshot of the server-wide counters. */
+    // non-blocking
+    public int globalSent(String displayName) {
+        return globalSent.getOrDefault(displayName, 0);
+    }
+
+    // non-blocking
+    public int globalSentTotal() {
+        return globalSent.values().stream().mapToInt(Integer::intValue).sum();
+    }
+
+    // non-blocking
     public Map<String, Integer> globalSentSnapshot() {
         return Map.copyOf(globalSent);
     }
 
-    /**
-     * Non-blocking counters for metrics. With a shared database the stored totals are every server's, so each
-     * server reports only what was sent on it since startup, or the network would be counted once per server.
-     */
+    // non-blocking
     public Map<String, Integer> metricsSnapshot() {
         return isSharedDatabase() ? Map.copyOf(sentHere) : globalSentSnapshot();
     }
 
-    /** Blocking. May leave ignore lists and stats empty (see {@link PlayerStorage#listAll()}). */
+    // blocking
     public List<PlayerData> listAll() {
         return storage.listAll();
     }
 
-    /**
-     * Blocking. Deletes a player's data only if it's still exactly as listed (same last-on time), so a player
-     * who joined since the list was taken keeps their fresh record.
-     *
-     * @return true if it was deleted
-     */
+    // blocking
     public boolean deleteIfUnchanged(PlayerData listed) {
         if (cache.isOnline(listed.getUuid())) {
             return false;
         }
-        final boolean deleted = storage.deleteIfUnchanged(listed.getUuid(), listed.getLastOn());
-        if (deleted) {
-            cache.invalidate(listed.getUuid());
+        try (Hold hold = hold()) {
+            final boolean deleted = storage.deleteIfUnchanged(listed.getUuid(), listed.getLastOn());
+            if (deleted) {
+                cache.invalidate(listed.getUuid());
+            }
+            return deleted;
         }
-        return deleted;
     }
 
-    /** Blocking. */
+    // blocking
     public int cleanupInvalid() {
-        return storage.cleanupInvalid();
+        try (Hold hold = hold()) {
+            return storage.cleanupInvalid();
+        }
     }
 
-    /** Blocking. Writes out stats the storage holds back to batch writes; Main calls this every few seconds. */
+    // blocking
     public void flush() {
-        storage.flush();
+        try (Hold hold = tryHold()) {
+            if (hold == null) {
+                return;
+            }
+            storage.flush();
+            retryUnsavedLogins();
+        }
+        if (isSharedDatabase() && System.currentTimeMillis() >= nextTotalsRefresh) {
+            nextTotalsRefresh = System.currentTimeMillis() + SHARED_TOTALS_REFRESH_MILLIS;
+            loadGlobalSent();
+        }
     }
 
-    /** True once {@link #close} has started; long-running loops check this to stop early on shutdown. */
     public boolean isClosed() {
         return closed;
     }
 
     public void close() {
         closed = true;
-        cache.clear();
-        storage.close();
+        boolean held = false;
+        try {
+            held = storageLock.readLock().tryLock(CLOSE_WAIT_SECONDS, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        try {
+            cache.clear();
+            storage.close();
+        } finally {
+            if (held) {
+                storageLock.readLock().unlock();
+            }
+        }
     }
 }

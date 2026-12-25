@@ -12,57 +12,83 @@ folia-supported: true
 commands:
   chatfeelings:
     description: General command for chatfeelings.
+    usage: /<command> help
   feelings:
     description: Lists all the feelings you can do!
+    usage: /<command> [page]
     aliases: [ emotions ]
   hug:
     description: Gives somebody a nice warm hug!
+    usage: /<command> <player>
   slap:
     description: Slap some sense back into someone.
+    usage: /<command> <player>
   poke:
     description: Poke someone to get their attention.
+    usage: /<command> <player>
   highfive:
     description: Show your support, and give a highfive!
+    usage: /<command> <player>
   facepalm:
     description: Need to show some disapproval?
+    usage: /<command> <player>
   yell:
     description: Yell at someone as loud as possible!
+    usage: /<command> <player>
   bite:
     description: Bite a player right on the arm.
+    usage: /<command> <player>
   snuggle:
     description: Snuggle up with the power of warm hugs!
+    usage: /<command> <player>
   shake:
     description: Shakes a player to their feet.
+    usage: /<command> <player>
   stab:
     description: Stab someone with a knife. Ouch!
+    usage: /<command> <player>
   kiss:
     description: Make sweet sweet love. uwu
+    usage: /<command> <player>
   punch:
     description: Punch the lights out of someone!
+    usage: /<command> <player>
   murder:
     description: Finna kill someone here.
+    usage: /<command> <player>
   boi:
     description: Living in 2016? Boi at a player.
+    usage: /<command> <player>
   cry:
     description: Real sad hours? Cry at a player.
+    usage: /<command> <player>
   dab:
     description: Freshly dab on someone.
+    usage: /<command> <player>
   lick:
     description: Lick someone like an ice-cream sundae!
+    usage: /<command> <player>
   scorn:
     description: Shame a player for what they've done.
+    usage: /<command> <player>
   pat:
-    description: Pat a players head for being good.
+    description: Pat a player's head for being good.
+    usage: /<command> <player>
   stalk:
     description: Stalk a player carefully... carefully.
+    usage: /<command> <player>
   sus:
     description: Pure single-boned suspicion.
+    usage: /<command> <player>
   wave:
     description: Say farewell, and wave adieu. How elegant!
+    usage: /<command> <player>
   welcomeback:
     description: Give a warm welcome-back to returning players!
+    usage: /<command> <player>
   boop:
     description: Boop someone right on their nose!
+    usage: /<command> <player>
 permissions:
   chatfeelings.*:
     description: Allows all ChatFeelings emotes, commands, including administrative actions.

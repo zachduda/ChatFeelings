@@ -6,12 +6,13 @@ import com.zachduda.chatfeelings.platform.Scheduler;
 import com.zachduda.chatfeelings.util.Log;
 import com.zachduda.chatfeelings.util.Text;
 import org.bukkit.Sound;
+import org.bukkit.SoundCategory;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
 import java.util.function.Supplier;
 
-/** Sends coloured messages and the little UI sounds that go with command replies. */
+/** Sends coloured messages and the little UI sounds that go with command replies. Messages left blank aren't sent. */
 public final class Feedback {
     private final Supplier<Settings> settings;
     private final Supplier<Messages> messages;
@@ -27,19 +28,58 @@ public final class Feedback {
         return messages.get();
     }
 
-    /** Sends a message as-is (after colouring). Safe from any thread. */
+    /** Sends a message as-is (after colouring), even a blank one. Safe from any thread. */
     public void send(CommandSender to, String message) {
         to.sendMessage(Text.color(message));
     }
 
     /** Sends a message after the configured prefix. */
     public void prefixed(CommandSender to, String message) {
-        to.sendMessage(Text.color(messages.get().get("Prefix")) + Text.color(message));
+        if (!isBlank(message)) {
+            to.sendMessage(prefix(message));
+        }
     }
 
-    /** Sends a messages.yml entry after the prefix. */
-    public void message(CommandSender to, String key) {
-        prefixed(to, messages.get().get(key));
+    private String prefix(String message) {
+        return Text.color(messages.get().get("Prefix")) + Text.color(message);
+    }
+
+    /** Sends a messages.yml entry after the prefix. See {@link Messages#get} for the placeholders. */
+    public void message(CommandSender to, String key, String... placeholders) {
+        prefixed(to, messages.get().get(key, placeholders));
+    }
+
+    /** Sends a messages.yml entry without the prefix. */
+    public void line(CommandSender to, String key, String... placeholders) {
+        final String message = messages.get().get(key, placeholders);
+        if (!isBlank(message)) {
+            send(to, message);
+        }
+    }
+
+    /** {@link #line}, and clicking it runs {@code command}. */
+    public void lineRunning(CommandSender to, String command, String key, String... placeholders) {
+        final String message = messages.get().get(key, placeholders);
+        if (!isBlank(message)) {
+            ClickableText.run(to, Text.color(message), command);
+        }
+    }
+
+    /** {@link #message}, and clicking it copies {@code text}. */
+    public void messageCopying(CommandSender to, String text, String key, String... placeholders) {
+        final String message = messages.get().get(key, placeholders);
+        if (!isBlank(message)) {
+            ClickableText.copy(to, prefix(message), text);
+        }
+    }
+
+    /** {@link #send}, and clicking it puts {@code command} in the player's chat box. */
+    public void sendSuggesting(CommandSender to, String message, String hover, String command) {
+        ClickableText.suggest(to, Text.color(message), Text.color(hover), command);
+    }
+
+    public static boolean isBlank(String message) {
+        return Text.strip(message).isBlank();
     }
 
     public void noPermission(CommandSender to) {
@@ -65,7 +105,7 @@ public final class Feedback {
         }
         scheduler.entity(player, () -> {
             try {
-                player.playSound(player.getLocation(), sound, volume, pitch);
+                player.playSound(player.getLocation(), sound, SoundCategory.PLAYERS, volume, pitch);
             } catch (RuntimeException err) {
                 Log.debug("Couldn't play a sound to " + player.getName() + ": " + err);
             }

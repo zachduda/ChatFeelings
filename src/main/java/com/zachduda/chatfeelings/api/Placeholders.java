@@ -12,8 +12,9 @@ import java.util.Locale;
 import java.util.function.Function;
 
 /**
- * PlaceholderAPI placeholders: %chatfeelings_total_sent%, %chatfeelings_incoming_allow% and
- * %chatfeelings_total_hugs% etc.
+ * PlaceholderAPI placeholders: %chatfeelings_total_sent%, %chatfeelings_total_hugs% etc., %chatfeelings_muted%,
+ * %chatfeelings_incoming_allow%, and %chatfeelings_server_total_sent% and %chatfeelings_server_total_hugs% etc. for
+ * everyone put together.
  */
 @SuppressWarnings("unused")
 public class Placeholders extends PlaceholderExpansion {
@@ -58,6 +59,10 @@ public class Placeholders extends PlaceholderExpansion {
 
     @Override
     public String onRequest(OfflinePlayer player, String identifier) {
+        final String id = identifier.toLowerCase(Locale.ROOT);
+        if (id.startsWith("server_")) {
+            return serverTotal(id.substring("server_".length()));
+        }
         if (player == null) {
             return "";
         }
@@ -66,12 +71,14 @@ public class Placeholders extends PlaceholderExpansion {
             plugin.getPlayerData().prefetch(player.getUniqueId(), plugin.getScheduler()::async);
         }
 
-        final String id = identifier.toLowerCase(Locale.ROOT);
         if (id.equals("total_sent")) {
             return Integer.toString(data == null ? 0 : data.getTotalSent());
         }
         if (id.equals("incoming_allow")) {
             return (data == null || data.isAllowingFeelings()) ? yes : no;
+        }
+        if (id.equals("muted")) {
+            return data != null && data.isMuted() ? yes : no;
         }
         final Feeling feeling = feelingFor(id, plugin.getFeelings()::get);
         if (feeling != null) {
@@ -80,10 +87,18 @@ public class Placeholders extends PlaceholderExpansion {
         return null;
     }
 
+    private String serverTotal(String id) {
+        if (id.equals("total_sent")) {
+            return Integer.toString(plugin.getPlayerData().globalSentTotal());
+        }
+        final Feeling feeling = feelingFor(id, plugin.getFeelings()::get);
+        return feeling == null ? null : Integer.toString(plugin.getPlayerData().globalSent(feeling.displayName()));
+    }
+
     /**
      * The feeling a lower-case "total_&lt;feeling&gt;" identifier counts, also accepting the plural ("total_hugs",
-     * "total_punches"), or null. Placeholders refresh constantly on scoreboards, so this is a couple of map
-     * lookups rather than a scan of every feeling.
+     * "total_punches", "total_cries"), or null. Placeholders refresh constantly on scoreboards, so this is a couple
+     * of map lookups rather than a scan of every feeling.
      */
     static Feeling feelingFor(String id, Function<String, Feeling> byName) {
         if (!id.startsWith("total_")) {
@@ -96,6 +111,9 @@ public class Placeholders extends PlaceholderExpansion {
         }
         if (feeling == null && name.endsWith("es")) {
             feeling = byName.apply(name.substring(0, name.length() - 2));
+        }
+        if (feeling == null && name.endsWith("ies")) {
+            feeling = byName.apply(name.substring(0, name.length() - 3) + "y");
         }
         return feeling;
     }

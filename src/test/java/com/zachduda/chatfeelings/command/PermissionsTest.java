@@ -3,6 +3,7 @@ package com.zachduda.chatfeelings.command;
 import com.zachduda.chatfeelings.config.Settings;
 import com.zachduda.chatfeelings.feeling.FeelingRegistry;
 import com.zachduda.chatfeelings.feeling.SoundResolver;
+import org.bukkit.Sound;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
@@ -27,13 +28,15 @@ class PermissionsTest {
         return new Permissions(() -> settings, new FeelingRegistry(dir, new SoundResolver()));
     }
 
-    /** A sender that only answers isOp() and hasPermission(String). */
-    private static <T extends CommandSender> T sender(Class<T> type, boolean op, String... granted) {
-        final Set<String> nodes = Set.of(granted);
+    /** A sender that only answers permission questions. "-node" is a node set to false. */
+    private static <T extends CommandSender> T sender(Class<T> type, boolean op, String... permissions) {
+        final Set<String> nodes = Set.of(permissions);
         return type.cast(Proxy.newProxyInstance(PermissionsTest.class.getClassLoader(), new Class<?>[]{type},
                 (proxy, method, args) -> switch (method.getName()) {
                     case "isOp" -> op;
                     case "hasPermission" -> args[0] instanceof String node && nodes.contains(node);
+                    case "isPermissionSet" -> args[0] instanceof String node
+                            && (nodes.contains(node) || nodes.contains("-" + node));
                     case "toString" -> type.getSimpleName();
                     case "hashCode" -> System.identityHashCode(proxy);
                     case "equals" -> proxy == args[0];
@@ -71,5 +74,24 @@ class PermissionsTest {
         assertTrue(permissions.has(player("chatfeelings.hug"), "chatfeelings.hug"));
         assertFalse(permissions.has(player("chatfeelings.all"), "chatfeelings.stats"),
                 "chatfeelings.all only covers feelings");
+    }
+
+    @Test
+    void allCoversEveryFeelingUnlessItsNodeIsSetToFalse() {
+        final FeelingRegistry registry = new FeelingRegistry(dir, new SoundResolver() {
+            @Override
+            public Sound resolve(String name) {
+                return null;
+            }
+        });
+        registry.reload();
+        final YamlConfiguration c = new YamlConfiguration();
+        c.set("General.Use-Feeling-Permissions", true);
+        final Settings settings = Settings.from(c);
+        final Permissions permissions = new Permissions(() -> settings, registry);
+        assertTrue(permissions.has(player("chatfeelings.all"), "chatfeelings.hug"));
+        assertFalse(permissions.has(player("chatfeelings.all", "-chatfeelings.hug"), "chatfeelings.hug"));
+        assertFalse(permissions.has(sender(Player.class, true, "-chatfeelings.hug"), "chatfeelings.hug"), "even for ops");
+        assertTrue(permissions.has(sender(Player.class, true, "-chatfeelings.hug"), "chatfeelings.slap"));
     }
 }

@@ -17,7 +17,8 @@ class PlaceholdersTest {
     }
 
     private static final Map<String, Feeling> FEELINGS = Map.of(
-            "hug", feeling("hug"), "punch", feeling("punch"), "kiss", feeling("kiss"), "sus", feeling("sus"));
+            "hug", feeling("hug"), "punch", feeling("punch"), "kiss", feeling("kiss"), "sus", feeling("sus"),
+            "cry", feeling("cry"));
     private static final Function<String, Feeling> BY_NAME = FEELINGS::get;
 
     private static String name(String id) {
@@ -31,6 +32,7 @@ class PlaceholdersTest {
         assertEquals("hug", name("total_hugs"));
         assertEquals("punch", name("total_punches"));
         assertEquals("kiss", name("total_kisses"));
+        assertEquals("cry", name("total_cries"));
         assertEquals("sus", name("total_sus"), "a name ending in s is matched as-is first");
     }
 

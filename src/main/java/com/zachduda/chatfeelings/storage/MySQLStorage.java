@@ -7,6 +7,7 @@ import com.zaxxer.hikari.HikariDataSource;
 
 import java.io.File;
 import java.sql.Connection;
+import java.sql.Driver;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -19,8 +20,11 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
 /**
@@ -56,6 +60,8 @@ public class MySQLStorage implements PlayerStorage {
 
     private volatile HikariDataSource pool;
     private volatile long reconnectAllowedAt = 0L;
+    /** Set by the first failed connection and cleared by the next one that works, so an outage is logged once. */
+    private final AtomicBoolean unreachable = new AtomicBoolean();
     private volatile boolean closed = false;
 
     public MySQLStorage(String host, int port, String database, String username, String password,
@@ -136,10 +142,12 @@ public class MySQLStorage implements PlayerStorage {
     }
 
     public void init() throws SQLException {
+        final String driver = loadDriver();
+        checkLogin(driver);
         final HikariConfig hc = new HikariConfig();
         hc.setPoolName("ChatFeelings-MySQL");
-        hc.setDriverClassName(loadDriver());
-        hc.setJdbcUrl(url);
+        hc.setDriverClassName(driver);
+        hc.setJdbcUrl(urlFor(driver));
         hc.setUsername(username);
         hc.setPassword(password);
         hc.setMaximumPoolSize(4);
@@ -190,6 +198,23 @@ public class MySQLStorage implements PlayerStorage {
         }
     }
 
+    /** Tells what's wrong if MySQL can't be used. The pool wouldn't, and logs every try. */
+    private void checkLogin(String driver) throws SQLException {
+        final Properties login = new Properties();
+        login.setProperty("user", username);
+        login.setProperty("password", password);
+        login.setProperty("socketTimeout", "5000"); // in case something else answers at that address
+        try (Connection c = ((Driver) Class.forName(driver).getDeclaredConstructor().newInstance()).connect(urlFor(driver), login)) {
+            if (c == null) {
+                throw new SQLException("the driver doesn't support this address");
+            }
+        } catch (ReflectiveOperationException err) {
+            throw new SQLException("Couldn't use the MySQL driver " + driver, err);
+        } catch (SQLException err) {
+            throw new SQLException("Couldn't connect to MySQL: " + rootMessage(err), err.getSQLState(), err);
+        }
+    }
+
     private void migrateSchema(Connection c) throws SQLException {
         final String stored = getMeta(c, META_SCHEMA);
         final int version;
@@ -228,6 +253,12 @@ public class MySQLStorage implements PlayerStorage {
         }
     }
 
+    /** MariaDB's own driver refuses jdbc:mysql:// URLs, and rewrites some of our batches into invalid SQL. */
+    String urlFor(String driver) {
+        return driver.startsWith("org.mariadb.") ? url.replaceFirst("^jdbc:mysql:", "jdbc:mariadb:")
+                .replace("rewriteBatchedStatements=true", "rewriteBatchedStatements=false") : url;
+    }
+
     private static String loadDriver() throws SQLException {
         for (String driver : DRIVERS) {
             try {
@@ -240,12 +271,17 @@ public class MySQLStorage implements PlayerStorage {
         throw new SQLException("No MySQL JDBC driver found on this server.");
     }
 
-    private static String rootMessage(Throwable err) {
+    static Throwable rootCause(Throwable err) {
         Throwable t = err;
         while (t.getCause() != null && t.getCause() != t) {
             t = t.getCause();
         }
-        return t.getMessage() != null ? t.getMessage() : t.toString();
+        return t;
+    }
+
+    private static String rootMessage(Throwable err) {
+        final Throwable root = rootCause(err);
+        return root.getMessage() != null ? root.getMessage() : root.toString();
     }
 
     private Connection conn() throws SQLException {
@@ -257,7 +293,11 @@ public class MySQLStorage implements PlayerStorage {
             throw new BackingOff();
         }
         try {
-            return ds.getConnection();
+            final Connection c = ds.getConnection();
+            if (unreachable.compareAndSet(true, false)) {
+                Log.notice("MySQL can be reached again.");
+            }
+            return c;
         } catch (SQLException err) {
             reconnectAllowedAt = System.currentTimeMillis() + RECONNECT_BACKOFF_MILLIS;
             throw err;
@@ -280,11 +320,21 @@ public class MySQLStorage implements PlayerStorage {
     }
 
     private void error(String action, SQLException err) {
-        if (err instanceof BackingOff) {
-            Log.debug("Skipped MySQL while it's unreachable: couldn't " + action + ".");
+        if (err instanceof BackingOff || isConnectionError(err)) {
+            if (!(err instanceof BackingOff) && unreachable.compareAndSet(false, true)) {
+                Log.warn("Lost the connection to MySQL while trying to " + action
+                        + ". ChatFeelings keeps retrying, but can't save player data until it's back.", err);
+            } else {
+                Log.debug("Skipped MySQL while it's unreachable: couldn't " + action + ".");
+            }
             return;
         }
-        Log.warn("MySQL error while trying to " + action + ": " + err.getMessage(), err);
+        Log.warn("MySQL error while trying to " + action, err);
+    }
+
+    private StorageException unavailable(String action, SQLException err) {
+        error(action, err);
+        return new StorageException("Couldn't " + action + " in MySQL", err);
     }
 
     @FunctionalInterface
@@ -304,8 +354,14 @@ public class MySQLStorage implements PlayerStorage {
                 throw err;
             }
             Log.debug("Lost the MySQL connection, retrying once: " + err.getMessage());
+            final HikariDataSource ds = pool;
+            if (ds != null) {
+                ds.getHikariPoolMXBean().softEvictConnections(); // the other ones are probably gone too
+            }
             try (Connection c = conn()) {
                 return body.apply(c);
+            } catch (BackingOff stillDown) {
+                throw err;
             }
         }
     }
@@ -376,8 +432,7 @@ public class MySQLStorage implements PlayerStorage {
                 }
             });
         } catch (SQLException err) {
-            error("load player " + uuid, err);
-            throw new StorageException("Couldn't load player " + uuid + " from MySQL", err);
+            throw unavailable("load player " + uuid, err);
         }
     }
 
@@ -401,13 +456,12 @@ public class MySQLStorage implements PlayerStorage {
                 }
             });
         } catch (SQLException err) {
-            error("look up " + username, err);
-            return null;
+            throw unavailable("look up " + username, err);
         }
     }
 
     @Override
-    public void recordLogin(UUID uuid, String username, String ip, long lastOn) {
+    public boolean recordLogin(UUID uuid, String username, String ip, long lastOn) {
         try {
             run(true, c -> {
                 try (PreparedStatement ps = c.prepareStatement("INSERT INTO " + players
@@ -423,8 +477,10 @@ public class MySQLStorage implements PlayerStorage {
                     return ps.executeUpdate();
                 }
             });
+            return true;
         } catch (SQLException err) {
             error("save " + username + "'s data", err);
+            return false;
         }
     }
 
@@ -439,8 +495,7 @@ public class MySQLStorage implements PlayerStorage {
                 }
             });
         } catch (SQLException err) {
-            error("change mute status of " + uuid, err);
-            return false;
+            throw unavailable("change mute status of " + uuid, err);
         }
     }
 
@@ -468,8 +523,7 @@ public class MySQLStorage implements PlayerStorage {
                 return !current;
             }));
         } catch (SQLException err) {
-            error("toggle ignoring all for " + uuid, err);
-            return null;
+            throw unavailable("toggle ignoring all for " + uuid, err);
         }
     }
 
@@ -500,8 +554,7 @@ public class MySQLStorage implements PlayerStorage {
                 return true;
             }));
         } catch (SQLException err) {
-            error("update ignore list for " + owner, err);
-            return null;
+            throw unavailable("update ignore list for " + owner, err);
         }
     }
 
@@ -510,7 +563,7 @@ public class MySQLStorage implements PlayerStorage {
         try {
             // Retried: at worst a lost acknowledgement counts one feeling twice, rather than dropping it.
             run(true, c -> transaction(c, tx -> {
-                addSent(tx, uuid.toString(), capitalizedFeeling, 1);
+                addSent(tx, uuid.toString(), capitalizedFeeling);
                 return null;
             }));
         } catch (SQLException err) {
@@ -518,20 +571,17 @@ public class MySQLStorage implements PlayerStorage {
         }
     }
 
-    private void addSent(Connection c, String uuid, String feeling, int count) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement("UPDATE " + players + " SET total_sent = total_sent + ? WHERE uuid = ?")) {
-            ps.setInt(1, count);
-            ps.setString(2, uuid);
+    private void addSent(Connection c, String uuid, String feeling) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("UPDATE " + players + " SET total_sent = total_sent + 1 WHERE uuid = ?")) {
+            ps.setString(1, uuid);
             if (ps.executeUpdate() == 0) {
                 return; // no record for this player
             }
         }
-        try (PreparedStatement ps = c.prepareStatement("INSERT INTO " + stats + " (uuid, feeling, sent) VALUES (?, ?, ?)"
-                + " ON DUPLICATE KEY UPDATE sent = sent + ?")) {
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO " + stats + " (uuid, feeling, sent) VALUES (?, ?, 1)"
+                + " ON DUPLICATE KEY UPDATE sent = sent + 1")) {
             ps.setString(1, uuid);
             ps.setString(2, feeling);
-            ps.setInt(3, count);
-            ps.setInt(4, count);
             ps.executeUpdate();
         }
     }
@@ -557,8 +607,7 @@ public class MySQLStorage implements PlayerStorage {
                     return null;
                 });
             } catch (SQLException err) {
-                out.clear();
-                error("read global stats", err);
+                throw unavailable("read global stats", err);
             }
             pendingGlobalSent.addTo(out);
         }
@@ -585,13 +634,14 @@ public class MySQLStorage implements PlayerStorage {
         }
     }
 
+    /** Sorted, so servers saving at once lock the rows in the same order. */
     private void addGlobal(Connection c, Map<String, ? extends Number> counts) throws SQLException {
         if (counts.isEmpty()) {
             return;
         }
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO " + globalStats + " (feeling, sent) VALUES (?, ?)"
                 + " ON DUPLICATE KEY UPDATE sent = sent + ?")) {
-            for (Map.Entry<String, ? extends Number> e : counts.entrySet()) {
+            for (Map.Entry<String, ? extends Number> e : new TreeMap<>(counts).entrySet()) {
                 ps.setString(1, e.getKey());
                 ps.setLong(2, e.getValue().longValue());
                 ps.setLong(3, e.getValue().longValue());
@@ -622,8 +672,7 @@ public class MySQLStorage implements PlayerStorage {
                 return readPlayers(c, "SELECT * FROM " + players, allIgnores, allStats);
             });
         } catch (SQLException err) {
-            error("load all players", err);
-            return new ArrayList<>();
+            throw unavailable("load all players", err);
         }
     }
 
@@ -633,8 +682,7 @@ public class MySQLStorage implements PlayerStorage {
             return run(true, c -> readPlayers(c,
                     "SELECT uuid, username, ip, last_on, allow_feelings, muted, total_sent FROM " + players, Map.of(), Map.of()));
         } catch (SQLException err) {
-            error("list players", err);
-            return new ArrayList<>();
+            throw unavailable("list players", err);
         }
     }
 
@@ -711,10 +759,17 @@ public class MySQLStorage implements PlayerStorage {
         return true;
     }
 
-    /** Keys that only differ by case (ie: from a hand edit) are added together under the name ChatFeelings uses. */
+    /**
+     * Keys that only differ by case (ie: from a hand edit) are added together under the name ChatFeelings uses. Ones
+     * too long for the tables can't be feelings and would make the import fail every time.
+     */
     private static Map<String, Integer> normalizeFeelingKeys(Map<String, Integer> counts) {
         final Map<String, Integer> out = new HashMap<>();
-        counts.forEach((feeling, sent) -> out.merge(Text.capitalize(feeling.toLowerCase(Locale.ROOT)), sent, Integer::sum));
+        counts.forEach((feeling, sent) -> {
+            if (feeling.length() <= 64) {
+                out.merge(Text.capitalize(feeling.toLowerCase(Locale.ROOT)), sent, Integer::sum);
+            }
+        });
         return out;
     }
 
@@ -724,69 +779,65 @@ public class MySQLStorage implements PlayerStorage {
      * starting at once can't both import. Tables that already had data before this marker existed count as imported.
      * YAML is kept intact.
      *
-     * @return how many players were imported, or -1 if no import was done
+     * @return how many players were imported, or -1 if there was nothing to do
+     * @throws SQLException if it failed, in which case nothing was imported and it can be tried again
      */
-    public int importFromYaml(File pluginDataFolder) {
+    public int importFromYaml(File pluginDataFolder) throws SQLException {
         final YamlStorage yaml = new YamlStorage(pluginDataFolder);
-        try {
-            return run(false, c -> transaction(c, tx -> {
-                try (PreparedStatement mark = tx.prepareStatement("INSERT IGNORE INTO " + meta + " (name, value) VALUES (?, ?)")) {
-                    mark.setString(1, META_IMPORT);
-                    mark.setString(2, Long.toString(System.currentTimeMillis()));
-                    if (mark.executeUpdate() == 0) {
-                        return -1; // decided before, by this server or another
+        return run(false, c -> transaction(c, tx -> {
+            try (PreparedStatement mark = tx.prepareStatement("INSERT IGNORE INTO " + meta + " (name, value) VALUES (?, ?)")) {
+                mark.setString(1, META_IMPORT);
+                mark.setString(2, Long.toString(System.currentTimeMillis()));
+                if (mark.executeUpdate() == 0) {
+                    return -1; // decided before, by this server or another
+                }
+            }
+            if (!tablesEmpty(tx) || !yaml.getFolder().exists()) {
+                return -1;
+            }
+            final List<PlayerData> all = yaml.loadAll();
+            final Map<String, Integer> global = normalizeFeelingKeys(YamlStorage.readGlobalSent(
+                    new File(yaml.getFolder(), YamlStorage.GLOBAL_FILE)));
+
+            try (PreparedStatement p = tx.prepareStatement("INSERT IGNORE INTO " + players
+                    + " (uuid, username, ip, last_on, allow_feelings, muted, total_sent) VALUES (?, ?, ?, ?, ?, ?, ?)");
+                 PreparedStatement ig = tx.prepareStatement("INSERT IGNORE INTO " + ignores + " (uuid, ignored_uuid) VALUES (?, ?)");
+                 PreparedStatement st = tx.prepareStatement("INSERT IGNORE INTO " + stats + " (uuid, feeling, sent) VALUES (?, ?, ?)")) {
+                for (PlayerData d : all) {
+                    final String u = d.getUuid().toString();
+                    p.setString(1, u);
+                    p.setString(2, d.getUsername());
+                    p.setString(3, d.getIp());
+                    p.setLong(4, d.getLastOn());
+                    p.setBoolean(5, d.isAllowingFeelings());
+                    p.setBoolean(6, d.isMuted());
+                    p.setInt(7, d.getTotalSent());
+                    p.addBatch();
+
+                    for (String ignored : d.getIgnoring()) {
+                        if (!isUuid(ignored)) {
+                            Log.debug("Not importing an invalid UUID in " + d.getUsername() + "'s ignore list: " + ignored);
+                            continue;
+                        }
+                        ig.setString(1, u);
+                        ig.setString(2, ignored);
+                        ig.addBatch();
+                    }
+                    for (Map.Entry<String, Integer> e : normalizeFeelingKeys(d.getSentStats()).entrySet()) {
+                        st.setString(1, u);
+                        st.setString(2, e.getKey());
+                        st.setInt(3, e.getValue());
+                        st.addBatch();
                     }
                 }
-                if (!tablesEmpty(tx) || !yaml.getFolder().exists()) {
-                    return -1;
-                }
-                final List<PlayerData> all = yaml.loadAll();
-                final Map<String, Integer> global = normalizeFeelingKeys(YamlStorage.readGlobalSent(
-                        new File(yaml.getFolder(), YamlStorage.GLOBAL_FILE)));
-
-                try (PreparedStatement p = tx.prepareStatement("INSERT IGNORE INTO " + players
-                        + " (uuid, username, ip, last_on, allow_feelings, muted, total_sent) VALUES (?, ?, ?, ?, ?, ?, ?)");
-                     PreparedStatement ig = tx.prepareStatement("INSERT IGNORE INTO " + ignores + " (uuid, ignored_uuid) VALUES (?, ?)");
-                     PreparedStatement st = tx.prepareStatement("INSERT IGNORE INTO " + stats + " (uuid, feeling, sent) VALUES (?, ?, ?)")) {
-                    for (PlayerData d : all) {
-                        final String u = d.getUuid().toString();
-                        p.setString(1, u);
-                        p.setString(2, d.getUsername());
-                        p.setString(3, d.getIp());
-                        p.setLong(4, d.getLastOn());
-                        p.setBoolean(5, d.isAllowingFeelings());
-                        p.setBoolean(6, d.isMuted());
-                        p.setInt(7, d.getTotalSent());
-                        p.addBatch();
-
-                        for (String ignored : d.getIgnoring()) {
-                            if (!isUuid(ignored)) {
-                                Log.debug("Not importing an invalid UUID in " + d.getUsername() + "'s ignore list: " + ignored);
-                                continue;
-                            }
-                            ig.setString(1, u);
-                            ig.setString(2, ignored);
-                            ig.addBatch();
-                        }
-                        for (Map.Entry<String, Integer> e : normalizeFeelingKeys(d.getSentStats()).entrySet()) {
-                            st.setString(1, u);
-                            st.setString(2, e.getKey());
-                            st.setInt(3, e.getValue());
-                            st.addBatch();
-                        }
-                    }
-                    // Parents first so the foreign keys are satisfied.
-                    p.executeBatch();
-                    ig.executeBatch();
-                    st.executeBatch();
-                }
-                addGlobal(tx, global);
-                return all.size();
-            }));
-        } catch (SQLException err) {
-            error("import the YAML Data folder", err);
-            return -1;
-        }
+                // Parents first so the foreign keys are satisfied.
+                p.executeBatch();
+                ig.executeBatch();
+                st.executeBatch();
+            }
+            addGlobal(tx, global);
+            return all.size();
+        }));
     }
 
     private static boolean isUuid(String s) {
@@ -798,86 +849,97 @@ public class MySQLStorage implements PlayerStorage {
     }
 
     /**
-     * Applies changes recorded by an {@link OutageJournal} while this database was unreachable, in one transaction.
-     * Logins only move a player's name and last-on time forward; sent counts are added.
-     *
-     * @return how many entries were applied
+     * Applies what an {@link OutageJournal} recorded while this database was unreachable, in one transaction. Logins
+     * only move a player's name and last-on time forward; sent counts are added. Batched, since players may be
+     * waiting for it.
      */
-    int replay(List<String[]> entries) throws SQLException {
-        return run(false, c -> transaction(c, tx -> {
-            final Map<String, Map<String, Integer>> sent = new LinkedHashMap<>();
-            final Map<String, Long> global = new HashMap<>();
-            int applied = 0;
-            try (PreparedStatement login = tx.prepareStatement("INSERT INTO " + players
+    void replay(OutageJournal.Changes changes) throws SQLException {
+        try {
+            replayOnce(changes);
+        } catch (SQLException err) {
+            if (!"40001".equals(err.getSQLState())) {
+                throw err;
+            }
+            replayOnce(changes); // deadlock: another server was copying too, and MySQL undid this one
+        }
+    }
+
+    private void replayOnce(OutageJournal.Changes changes) throws SQLException {
+        run(false, c -> transaction(c, tx -> {
+            try (PreparedStatement ps = tx.prepareStatement("INSERT INTO " + players
                     + " (uuid, username, ip, last_on) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE"
-                    + " username = IF(last_on <= ?, ?, username), ip = IF(last_on <= ?, ?, ip), last_on = GREATEST(last_on, ?)");
-                 PreparedStatement mute = tx.prepareStatement("UPDATE " + players + " SET muted = ? WHERE uuid = ?");
-                 PreparedStatement allow = tx.prepareStatement("UPDATE " + players + " SET allow_feelings = ? WHERE uuid = ?");
-                 PreparedStatement ignoreOn = tx.prepareStatement("INSERT IGNORE INTO " + ignores
-                         + " (uuid, ignored_uuid) SELECT uuid, ? FROM " + players + " WHERE uuid = ?");
-                 PreparedStatement ignoreOff = tx.prepareStatement("DELETE FROM " + ignores + " WHERE uuid = ? AND ignored_uuid = ?")) {
-                for (String[] e : entries) {
-                    try {
-                        switch (e[0]) {
-                            case OutageJournal.LOGIN -> {
-                                final long lastOn = Long.parseLong(e[4]);
-                                final String ip = e[3].isEmpty() ? null : e[3];
-                                login.setString(1, uuid(e[1]));
-                                login.setString(2, e[2]);
-                                login.setString(3, ip);
-                                login.setLong(4, lastOn);
-                                login.setLong(5, lastOn);
-                                login.setString(6, e[2]);
-                                login.setLong(7, lastOn);
-                                login.setString(8, ip);
-                                login.setLong(9, lastOn);
-                                login.executeUpdate();
-                            }
-                            case OutageJournal.MUTE -> {
-                                mute.setBoolean(1, Boolean.parseBoolean(e[2]));
-                                mute.setString(2, uuid(e[1]));
-                                mute.executeUpdate();
-                            }
-                            case OutageJournal.ALLOW -> {
-                                allow.setBoolean(1, Boolean.parseBoolean(e[2]));
-                                allow.setString(2, uuid(e[1]));
-                                allow.executeUpdate();
-                            }
-                            case OutageJournal.IGNORE -> {
-                                if (Boolean.parseBoolean(e[3])) {
-                                    ignoreOn.setString(1, uuid(e[2]));
-                                    ignoreOn.setString(2, uuid(e[1]));
-                                    ignoreOn.executeUpdate();
-                                } else {
-                                    ignoreOff.setString(1, uuid(e[1]));
-                                    ignoreOff.setString(2, uuid(e[2]));
-                                    ignoreOff.executeUpdate();
-                                }
-                            }
-                            case OutageJournal.SENT -> sent.computeIfAbsent(uuid(e[1]), k -> new HashMap<>()).merge(e[2], 1, Integer::sum);
-                            case OutageJournal.GLOBAL -> global.merge(e[1], 1L, Long::sum);
-                            default -> {
-                                Log.debug("Skipping unknown journal entry: " + String.join(" ", e));
-                                continue;
-                            }
-                        }
-                        applied++;
-                    } catch (IllegalArgumentException | ArrayIndexOutOfBoundsException bad) {
-                        Log.debug("Skipping malformed journal entry: " + String.join(" ", e));
-                    }
+                    + " username = IF(last_on <= ?, ?, username), ip = IF(last_on <= ?, ?, ip), last_on = GREATEST(last_on, ?)")) {
+                for (Map.Entry<String, OutageJournal.Changes.Login> e : changes.logins.entrySet()) {
+                    final OutageJournal.Changes.Login login = e.getValue();
+                    ps.setString(1, e.getKey());
+                    ps.setString(2, login.username());
+                    ps.setString(3, login.ip());
+                    ps.setLong(4, login.lastOn());
+                    ps.setLong(5, login.lastOn());
+                    ps.setString(6, login.username());
+                    ps.setLong(7, login.lastOn());
+                    ps.setString(8, login.ip());
+                    ps.setLong(9, login.lastOn());
+                    ps.addBatch();
                 }
+                ps.executeBatch();
             }
-            for (Map.Entry<String, Map<String, Integer>> player : sent.entrySet()) {
-                for (Map.Entry<String, Integer> feeling : player.getValue().entrySet()) {
-                    addSent(tx, player.getKey(), feeling.getKey(), feeling.getValue());
-                }
-            }
-            addGlobal(tx, global);
-            return applied;
+            setFlags(tx, "muted", changes.muted);
+            setFlags(tx, "allow_feelings", changes.allowing);
+            replayIgnores(tx, changes.ignoring);
+            replaySent(tx, changes.sent);
+            addGlobal(tx, changes.global);
+            return null;
         }));
     }
 
-    private static String uuid(String s) {
-        return UUID.fromString(s).toString();
+    private void setFlags(Connection c, String column, Map<String, Boolean> values) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("UPDATE " + players + " SET " + column + " = ? WHERE uuid = ?")) {
+            for (Map.Entry<String, Boolean> e : values.entrySet()) {
+                ps.setBoolean(1, e.getValue());
+                ps.setString(2, e.getKey());
+                ps.addBatch();
+            }
+            ps.executeBatch();
+        }
+    }
+
+    private void replayIgnores(Connection c, Map<String, Map<String, Boolean>> ignoring) throws SQLException {
+        try (PreparedStatement on = c.prepareStatement("INSERT IGNORE INTO " + ignores
+                + " (uuid, ignored_uuid) SELECT uuid, ? FROM " + players + " WHERE uuid = ?");
+             PreparedStatement off = c.prepareStatement("DELETE FROM " + ignores + " WHERE ignored_uuid = ? AND uuid = ?")) {
+            for (Map.Entry<String, Map<String, Boolean>> owner : ignoring.entrySet()) {
+                for (Map.Entry<String, Boolean> target : owner.getValue().entrySet()) {
+                    final PreparedStatement ps = target.getValue() ? on : off;
+                    ps.setString(1, target.getKey());
+                    ps.setString(2, owner.getKey());
+                    ps.addBatch();
+                }
+            }
+            on.executeBatch();
+            off.executeBatch();
+        }
+    }
+
+    /** Like {@link #addSent}, for many players at once. */
+    private void replaySent(Connection c, Map<String, Map<String, Integer>> sent) throws SQLException {
+        try (PreparedStatement total = c.prepareStatement("UPDATE " + players + " SET total_sent = total_sent + ? WHERE uuid = ?");
+             PreparedStatement each = c.prepareStatement("INSERT INTO " + stats + " (uuid, feeling, sent) SELECT uuid, ?, ? FROM "
+                     + players + " WHERE uuid = ? ON DUPLICATE KEY UPDATE sent = " + stats + ".sent + ?")) {
+            for (Map.Entry<String, Map<String, Integer>> player : sent.entrySet()) {
+                total.setInt(1, player.getValue().values().stream().mapToInt(Integer::intValue).sum());
+                total.setString(2, player.getKey());
+                total.addBatch();
+                for (Map.Entry<String, Integer> feeling : player.getValue().entrySet()) {
+                    each.setString(1, feeling.getKey());
+                    each.setInt(2, feeling.getValue());
+                    each.setString(3, player.getKey());
+                    each.setInt(4, feeling.getValue());
+                    each.addBatch();
+                }
+            }
+            total.executeBatch();
+            each.executeBatch();
+        }
     }
 }

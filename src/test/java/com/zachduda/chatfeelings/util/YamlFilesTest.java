@@ -11,6 +11,7 @@ import java.nio.file.Files;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -43,6 +44,33 @@ class YamlFilesTest {
 
         assertThrows(IOException.class, () -> YamlFiles.writeAtomically(yml, file));
         assertEquals("Username: Alice\n", Files.readString(file.toPath(), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void aBrokenFileSaysWhichLineToLookAt() throws Exception {
+        final File file = new File(dir, "messages.yml");
+        Files.writeString(file.toPath(), "Version: 14\nPrefix: \"[CF]\"\nReload: \"&a\"done\"\n", StandardCharsets.UTF_8);
+        final YamlFiles.Loaded loaded = YamlFiles.load(file);
+        assertFalse(loaded.ok());
+        assertEquals("has a formatting error near line 3", loaded.problem());
+
+        Files.writeString(file.toPath(), "Version: 14\nPrefix: \"[CF]\nReload: done\nList: 3\n", StandardCharsets.UTF_8);
+        assertEquals("has a formatting error near line 2", YamlFiles.load(file).problem(), "where the quote was opened");
+    }
+
+    @Test
+    void savingTheSameContentLeavesTheFileAlone() throws Exception {
+        final File file = new File(dir, "config.yml");
+        final YamlConfiguration yml = new YamlConfiguration();
+        yml.set("Debug", true);
+        assertTrue(YamlFiles.saveIfChanged(yml, file));
+        assertTrue(file.setLastModified(1_000_000L));
+        assertTrue(YamlFiles.saveIfChanged(yml, file));
+        assertEquals(1_000_000L, file.lastModified());
+
+        yml.set("Debug", false);
+        assertTrue(YamlFiles.saveIfChanged(yml, file));
+        assertFalse(YamlFiles.load(file).config().getBoolean("Debug", true));
     }
 
     @Test

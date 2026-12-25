@@ -12,6 +12,7 @@ import org.bukkit.configuration.file.YamlConfiguration;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -59,8 +60,14 @@ public final class FeelingRegistry {
         return feelings.values().stream().filter(f -> !f.builtin()).toList();
     }
 
-    /** Reads every feeling file, writing defaults for built-ins first. Does file I/O, so not on a tick thread. */
-    public void reload() {
+    /**
+     * Reads every feeling file, writing defaults for built-ins first. A feeling whose file has a mistake in it stays
+     * the way it was last loaded. Does file I/O, so not on a tick thread.
+     *
+     * @return the mistakes found, already logged
+     */
+    public List<String> reload() {
+        final List<String> problems = new ArrayList<>();
         if (!folder.exists() && !folder.mkdirs()) {
             Log.warn("Unable to create the Feelings folder at " + folder.getPath());
         }
@@ -68,32 +75,44 @@ public final class FeelingRegistry {
 
         final Map<String, Feeling> loaded = new LinkedHashMap<>();
         for (String name : BuiltinFeelings.NAMES) {
-            loaded.put(name, loadBuiltin(BuiltinFeelings.get(name)));
+            loaded.put(name, loadBuiltin(BuiltinFeelings.get(name), problems));
         }
-        for (Map.Entry<String, File> custom : discoverCustomFiles().entrySet()) {
-            final Feeling feeling = loadCustom(custom.getKey(), custom.getValue());
+        for (Map.Entry<String, File> custom : discoverCustomFiles(problems).entrySet()) {
+            final Feeling feeling = loadCustom(custom.getKey(), custom.getValue(), problems);
             if (feeling != null) {
                 loaded.put(feeling.name(), feeling);
             }
         }
         feelings = Collections.unmodifiableMap(loaded);
+        return problems;
     }
 
-    private Feeling loadBuiltin(BuiltinFeelings.Defaults defaults) {
+    private static void report(List<String> problems, String problem) {
+        Log.warn(problem);
+        problems.add(problem);
+    }
+
+    private Feeling loadBuiltin(BuiltinFeelings.Defaults defaults, List<String> problems) {
         final File file = new File(folder, defaults.name() + ".yml");
         final YamlFiles.Loaded loaded = YamlFiles.load(file);
         YamlConfiguration fc = loaded.config();
         if (loaded.ok()) {
-            if (writeDefaults(fc, defaults, !loaded.existed())) {
+            boolean changed = loaded.existed() && FeelingUpgrades.apply(fc, defaults, this::availableSound);
+            changed |= writeDefaults(fc, defaults, !loaded.existed());
+            if (changed) {
                 YamlFiles.save(fc, file);
             }
         } else {
-            Log.warn("Feelings/" + file.getName() + " has a formatting error, so /" + defaults.name()
-                    + " uses its default messages until it's fixed. The file was not changed.");
+            report(problems, "Feelings/" + file.getName() + " " + loaded.problem() + ".");
+            final Feeling lastWorking = feelings.get(defaults.name());
+            if (lastWorking != null) {
+                return lastWorking;
+            }
+            Log.warn("/" + defaults.name() + " uses its default messages until that's fixed. The file was not changed.");
             fc = new YamlConfiguration();
             writeDefaults(fc, defaults, true);
         }
-        return parse(defaults.name(), fc, defaults);
+        return parse(defaults.name(), fc, defaults, problems);
     }
 
     /** Adds whatever's missing from a built-in feeling's file. Returns true if the file needs saving. */
@@ -111,6 +130,7 @@ public final class FeelingRegistry {
         changed |= setIfMissing(fc, "Sounds.Sound2.Pitch", d.pitch2());
         changed |= setIfMissing(fc, "Particle", d.particle());
         changed |= setIfMissing(fc, "Violent", d.violent());
+        changed |= setIfMissing(fc, "Version", FeelingUpgrades.VERSION);
         return changed;
     }
 
@@ -140,7 +160,7 @@ public final class FeelingRegistry {
      * Finds custom feeling files, keyed by lower-case name. Built-ins and unreleased placeholders are skipped,
      * and when two files only differ by case (possible on Linux) only the first is used.
      */
-    private Map<String, File> discoverCustomFiles() {
+    private Map<String, File> discoverCustomFiles(List<String> problems) {
         final File[] files = folder.listFiles((dir, filename) -> filename.toLowerCase(Locale.ROOT).endsWith(".yml"));
         final Map<String, File> byName = new LinkedHashMap<>();
         if (files == null) {
@@ -151,7 +171,7 @@ public final class FeelingRegistry {
             final String base = file.getName().substring(0, file.getName().length() - 4);
             final String name = base.toLowerCase(Locale.ROOT);
             if (BuiltinFeelings.isBuiltin(name)) {
-                warnIfShadowed(file, name);
+                reportIfShadowed(file, name, problems);
                 continue;
             }
             if (BuiltinFeelings.RESERVED_UNRELEASED.contains(name)) {
@@ -159,7 +179,7 @@ public final class FeelingRegistry {
             }
             final File existing = byName.putIfAbsent(name, file);
             if (existing != null) {
-                Log.warn("Feelings/" + existing.getName() + " and Feelings/" + file.getName()
+                report(problems, "Feelings/" + existing.getName() + " and Feelings/" + file.getName()
                         + " would both be /" + name + ". Only " + existing.getName() + " is used; rename or remove the other.");
             }
         }
@@ -167,7 +187,7 @@ public final class FeelingRegistry {
     }
 
     /** On case-sensitive file systems "Hug.yml" is a different file from the "hug.yml" that /hug reads. */
-    private void warnIfShadowed(File file, String name) {
+    private void reportIfShadowed(File file, String name, List<String> problems) {
         final File used = new File(folder, name + ".yml");
         if (file.getName().equals(used.getName())) {
             return;
@@ -179,35 +199,34 @@ public final class FeelingRegistry {
         } catch (IOException err) {
             Log.debug("Couldn't compare " + file.getName() + " with " + used.getName() + ": " + err);
         }
-        Log.warn("Feelings/" + file.getName() + " is ignored: /" + name + " reads Feelings/" + used.getName()
+        report(problems, "Feelings/" + file.getName() + " is ignored: /" + name + " reads Feelings/" + used.getName()
                 + ". Move your changes into that file and remove " + file.getName() + ".");
     }
 
-    private Feeling loadCustom(String name, File file) {
+    /** @return null if the feeling can't be used */
+    private Feeling loadCustom(String name, File file, List<String> problems) {
         final String base = file.getName().substring(0, file.getName().length() - 4);
         final YamlFiles.Loaded loaded = YamlFiles.load(file);
-        if (!loaded.ok()) {
-            Log.warn("Skipping custom feeling '" + base + "': Feelings/" + file.getName() + " has a formatting error.");
-            return null;
+        final List<String> errors = loaded.ok()
+                ? FeelingValidator.validate(base, loaded.config(), sounds::exists, ParticlePresets::isValid)
+                : List.of("It " + loaded.problem() + ".");
+        if (errors.isEmpty()) {
+            Log.info("Loaded custom feeling: /" + name);
+            return parse(name, loaded.config(), null, problems);
         }
-        final List<String> errors = FeelingValidator.validate(base, loaded.config(), sounds::exists, ParticlePresets::isValid);
-        if (!errors.isEmpty()) {
-            Log.warn("Skipping invalid custom feeling '" + base + "' in Feelings/" + file.getName() + ":");
-            for (String error : errors) {
-                Log.warn("   - " + error);
-            }
-            return null;
-        }
-        Log.info("Loaded custom feeling: /" + name);
-        return parse(name, loaded.config(), null);
+        final Feeling lastWorking = feelings.get(name);
+        Log.warn((lastWorking == null ? "Skipping custom feeling /" : "Keeping the last working version of /") + name + ":");
+        errors.forEach(error -> report(problems, "Feelings/" + file.getName() + ": " + error));
+        return lastWorking;
     }
 
     /** @param defaults the built-in defaults, or null for a custom feeling */
-    private Feeling parse(String name, ConfigurationSection fc, BuiltinFeelings.Defaults defaults) {
+    private Feeling parse(String name, ConfigurationSection fc, BuiltinFeelings.Defaults defaults, List<String> problems) {
         final String displayName = Text.capitalize(name);
         final String particle = ParticlePresets.normalize(fc.getString("Particle", defaults != null ? defaults.particle() : "None"));
         if (particle == null) {
-            Log.warn("Feelings/" + name + ".yml: 'Particle' isn't a known preset, so it won't show particles.");
+            report(problems, "Feelings/" + name + ".yml: 'Particle' isn't None or the name of a built-in feeling, "
+                    + "so it won't show particles.");
         }
         return new Feeling(
                 name,
@@ -218,21 +237,21 @@ public final class FeelingRegistry {
                 fc.getString("Msgs.Target", defaults != null ? defaults.target() : ""),
                 fc.getString("Msgs.Global", defaults != null ? defaults.global() : ""),
                 blankToNull(fc.getString("Description")),
-                parseSound(name, fc, "Sounds.Sound1"),
-                parseSound(name, fc, "Sounds.Sound2"),
+                parseSound(name, fc, "Sounds.Sound1", problems),
+                parseSound(name, fc, "Sounds.Sound2", problems),
                 particle == null || particle.equals(ParticlePresets.NONE) ? null : particle,
                 fc.getBoolean("Violent", defaults != null && defaults.violent()),
                 fc.getString("Stats-Label", defaults != null ? defaults.statsLabel() : displayName + "s"));
     }
 
-    private FeelingSound parseSound(String feeling, ConfigurationSection fc, String base) {
+    private FeelingSound parseSound(String feeling, ConfigurationSection fc, String base, List<String> problems) {
         final String soundName = fc.getString(base + ".Name");
         if (SoundResolver.isSilent(soundName)) {
             return FeelingSound.NONE;
         }
         final Sound sound = sounds.resolve(soundName);
         if (sound == null) {
-            Log.warn("Feelings/" + feeling + ".yml: '" + base + ".Name' (" + soundName
+            report(problems, "Feelings/" + feeling + ".yml: '" + base + ".Name' (" + soundName
                     + ") isn't a sound on this server, so it won't play.");
         }
         return new FeelingSound(soundName, sound, (float) fc.getDouble(base + ".Volume", 1.0),

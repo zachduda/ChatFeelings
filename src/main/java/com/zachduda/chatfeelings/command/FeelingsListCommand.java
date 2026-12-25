@@ -49,8 +49,8 @@ public final class FeelingsListCommand implements TabExecutor {
             try {
                 page = Integer.parseInt(args[0]);
             } catch (NumberFormatException notANumber) {
-                feedback.bass(sender);
                 feedback.message(sender, "Page-Not-Found");
+                feedback.bass(sender);
                 return true;
             }
         }
@@ -58,33 +58,35 @@ public final class FeelingsListCommand implements TabExecutor {
 
         final List<Feeling> enabled = enabledFeelings();
         if (enabled.isEmpty()) {
+            feedback.message(sender, "No-Feelings-Enabled");
             feedback.bass(sender);
-            feedback.prefixed(sender, "&7There are no feelings currently enabled.");
             return true;
         }
         final int pageLength = settings.get().helpPageLength();
         final int totalPages = totalPages(enabled.size());
         if (page > totalPages) {
-            feedback.bass(sender);
             feedback.message(sender, "Page-Not-Found");
+            feedback.bass(sender);
             return true;
         }
 
         final String playerHint = m.get("Command-List-Player");
         feedback.send(sender, "");
-        feedback.send(sender, m.get("Feelings-Help") + "                            " + m.get("Feelings-Help-Page")
-                .replace("%page%", Integer.toString(page)).replace("%pagemax%", Integer.toString(totalPages)));
+        feedback.send(sender, m.get("Feelings-Help") + "                            " + m.get("Feelings-Help-Page",
+                "%page%", Integer.toString(page), "%pagemax%", Integer.toString(totalPages)));
         final int start = (page - 1) * pageLength;
         for (int i = start; i < Math.min(start + pageLength, enabled.size()); i++) {
             final Feeling f = enabled.get(i);
             if (permissions.canUse(sender, f)) {
-                feedback.send(sender, "&8&l> &f&l/" + f.name() + playerHint + "&7 " + description(m, f));
+                feedback.sendSuggesting(sender, "&8&l> &f&l/" + f.name() + playerHint + "&7 " + description(m, f),
+                        m.get("Command-List-Hover", "%feeling%", f.name()), "/" + f.name() + " ");
             } else {
                 feedback.send(sender, "&8&l> &#FF8C6B/" + f.name() + playerHint + "&7 " + m.get("Command-List-NoPerm"));
             }
         }
         if (page < totalPages) {
-            feedback.send(sender, m.get("Command-List-Page").replace("%page%", Integer.toString(page + 1)));
+            final String next = Integer.toString(page + 1);
+            feedback.lineRunning(sender, "/feelings " + next, "Command-List-Page", "%page%", next);
         }
         feedback.pop(sender);
         feedback.send(sender, "");
@@ -97,7 +99,7 @@ public final class FeelingsListCommand implements TabExecutor {
         if (fromMessages != null) {
             return fromMessages;
         }
-        return f.description() != null ? f.description() : "&7A custom feeling.";
+        return f.description() != null ? f.description() : m.get("Command-List-Custom");
     }
 
     @Override

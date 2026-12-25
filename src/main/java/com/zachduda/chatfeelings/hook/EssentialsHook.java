@@ -28,8 +28,13 @@ final class EssentialsHook extends HookSupport {
     public boolean isMuted(UUID uuid, String ip) {
         return safely("mute", () -> {
             final User user = essentials.getUser(uuid);
-            return user != null && user.isMuted();
+            return user != null && user.isMuted() && !hasExpired(user.getMuteTimeout());
         });
+    }
+
+    /** Essentials only clears an expired mute once the player is active again. A permanent mute has no timeout. */
+    static boolean hasExpired(long muteTimeout) {
+        return muteTimeout > 0 && muteTimeout < System.currentTimeMillis();
     }
 
     @Override

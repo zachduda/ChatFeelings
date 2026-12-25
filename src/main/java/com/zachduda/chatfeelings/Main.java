@@ -12,6 +12,7 @@ import com.zachduda.chatfeelings.config.Messages;
 import com.zachduda.chatfeelings.config.Settings;
 import com.zachduda.chatfeelings.effect.ParticleEffects;
 import com.zachduda.chatfeelings.feeling.BuiltinFeelings;
+import com.zachduda.chatfeelings.feeling.Feeling;
 import com.zachduda.chatfeelings.feeling.FeelingRegistry;
 import com.zachduda.chatfeelings.feeling.FeelingService;
 import com.zachduda.chatfeelings.feeling.SoundResolver;
@@ -21,8 +22,10 @@ import com.zachduda.chatfeelings.hook.Punishments;
 import com.zachduda.chatfeelings.hook.VanishCheck;
 import com.zachduda.chatfeelings.platform.MetricsSetup;
 import com.zachduda.chatfeelings.platform.Scheduler;
+import com.zachduda.chatfeelings.storage.MySQLReconnect;
 import com.zachduda.chatfeelings.storage.PlayerData;
 import com.zachduda.chatfeelings.storage.PlayerDataService;
+import com.zachduda.chatfeelings.storage.StorageException;
 import com.zachduda.chatfeelings.storage.StorageFactory;
 import com.zachduda.chatfeelings.update.SupportCheck;
 import com.zachduda.chatfeelings.update.UpdateChecker;
@@ -38,9 +41,11 @@ import space.arim.morepaperlib.scheduling.ScheduledTask;
 
 import java.net.InetSocketAddress;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 public class Main extends JavaPlugin {
@@ -65,12 +70,22 @@ public class Main extends JavaPlugin {
     private CommandRegistrar registrar;
     private ChatFeelingsCommand chatFeelingsCommand;
     private FeelingCommand feelingCommand;
-    private UpdateChecker updateChecker;
+    private volatile UpdateChecker updateChecker;
+    /** Null if MySQL could be used on startup, or isn't configured. */
+    private MySQLReconnect mysqlReconnect;
     private Metrics metrics;
     private Placeholders placeholders;
     private ScheduledTask statsSaver;
     private String storageType;
     private volatile boolean shuttingDown = false;
+
+    /**
+     * @param storageTypeChanged true if the storage type changed, which only takes effect after a restart
+     * @param mysqlConnected     true if MySQL couldn't be used before, but can be now
+     * @param problems           mistakes in the files that need fixing
+     */
+    public record ReloadResult(boolean storageTypeChanged, boolean mysqlConnected, List<String> problems) {
+    }
 
     @Override
     public void onEnable() {
@@ -100,14 +115,13 @@ public class Main extends JavaPlugin {
         Log.debug("Using " + playerData.storage().getName() + " for player data storage.");
 
         final Supplier<Settings> settingsSupplier = this::getSettings;
-        final Supplier<Messages> messagesSupplier = this::getMessages;
-        feedback = new Feedback(settingsSupplier, messagesSupplier, scheduler);
+        feedback = new Feedback(settingsSupplier, this::getMessages, scheduler);
         permissions = new Permissions(settingsSupplier, feelings);
-        final FeelingService feelingService = new FeelingService(settingsSupplier, messagesSupplier, scheduler, feelings,
+        final FeelingService feelingService = new FeelingService(settingsSupplier, scheduler, feelings,
                 playerData, punishments, new VanishCheck(settingsSupplier, punishments), nicknames, permissions, cooldowns,
-                feedback, new ParticleEffects(scheduler));
+                feedback, new ParticleEffects(scheduler::entityLater));
 
-        feelingCommand = new FeelingCommand(feelingService);
+        feelingCommand = new FeelingCommand(feelingService, feelings, permissions, settingsSupplier);
         chatFeelingsCommand = new ChatFeelingsCommand(this, feedback, permissions);
         bind("chatfeelings", chatFeelingsCommand);
         registrar = new CommandRegistrar(this, morePaperLib, scheduler);
@@ -125,6 +139,10 @@ public class Main extends JavaPlugin {
 
         scheduler.async(playerData::loadGlobalSent);
         statsSaver = scheduler.asyncRepeating(playerData::flush, STATS_SAVE_INTERVAL, STATS_SAVE_INTERVAL);
+        if (playerData.isFallback()) {
+            mysqlReconnect = new MySQLReconnect(playerData, getConfig(), getDataFolder(), this::purgeIfEmpty);
+            mysqlReconnect.start();
+        }
         final Collection<? extends Player> online = getServer().getOnlinePlayers();
         if (online.isEmpty()) {
             purgeOldData();
@@ -145,10 +163,7 @@ public class Main extends JavaPlugin {
             } else {
                 Log.debug("Metrics was disabled. Guess we won't support Zach today. :(");
             }
-            if (settings.checkForUpdates()) {
-                updateChecker = new UpdateChecker(getPluginVersion(), scheduler);
-                updateChecker.start();
-            }
+            applyUpdateSetting();
         } else {
             Log.warn("[!] This is a BETA version. Check for updates manually on Github/Discord!");
             Log.warn("Check for updates daily at https://ci.zachduda.com/job/ChatFeelings/");
@@ -170,8 +185,12 @@ public class Main extends JavaPlugin {
         if (metrics != null) {
             metrics.shutdown();
         }
-        if (updateChecker != null) {
-            updateChecker.stop();
+        final UpdateChecker checker = updateChecker;
+        if (checker != null) {
+            checker.stop();
+        }
+        if (mysqlReconnect != null) {
+            mysqlReconnect.stop();
         }
         if (statsSaver != null) {
             statsSaver.cancel(); // playerData.close() below saves what's left
@@ -196,40 +215,108 @@ public class Main extends JavaPlugin {
     }
 
     /**
-     * Reloads config.yml, messages.yml and the Feelings folder. Blocking (file I/O), so it's called from a
-     * background task; command changes are applied on the main/global thread.
-     *
-     * @return true if the storage type changed, which only takes effect after a restart
+     * Reloads config.yml, messages.yml and the Feelings folder. A file that can't be read stays the way it was last
+     * loaded. Blocking (file I/O), so it's called from a background task; command changes are applied on the
+     * main/global thread, which then calls {@code done}.
      */
-    public synchronized boolean reloadAll() {
-        reloadConfig();
-        ConfigUpdater.update(this);
+    public synchronized void reloadAll(Consumer<ReloadResult> done) {
+        final Object listedBefore = listedFeelings();
+        final List<String> problems = new ArrayList<>();
+        final String configProblem = ConfigUpdater.problem(this);
+        if (configProblem == null) {
+            reloadConfig();
+            problems.addAll(ConfigUpdater.update(this));
+        } else {
+            problems.add("config.yml " + configProblem + ".");
+        }
         final Settings newSettings = Settings.from(getConfig());
         Log.configure(newSettings.debug(), newSettings.reduceConsoleMessages());
-        final Messages newMessages = Messages.load(getDataFolder());
-        feelings.reload();
+        final Messages newMessages = Messages.load(getDataFolder(), messages, problems);
+        problems.addAll(feelings.reload());
 
         settings = newSettings;
         messages = newMessages;
         nicknames.configure(newSettings, newMessages);
-        scheduler.global(this::syncCommands);
+        applyUpdateSetting();
+        final boolean listChanged = !listedBefore.equals(listedFeelings());
+        final boolean storageTypeChanged = !StorageFactory.configuredType(getConfig()).equals(storageType);
+        final boolean mysqlConnected = connectToMySQL(problems);
+        scheduler.global(() -> {
+            try {
+                syncCommands(listChanged);
+                problems.addAll(registrar.refused());
+            } catch (RuntimeException err) {
+                Log.warn("Couldn't update the commands of custom feelings", err);
+                problems.add("Couldn't update the commands of custom feelings, see the console.");
+            }
+            done.accept(new ReloadResult(storageTypeChanged, mysqlConnected, problems));
+        });
 
-        if (getServer().getOnlinePlayers().isEmpty()) {
-            Log.debug("Purging old data files since nobody is currently online...");
-            purgeOldData();
-        }
+        purgeIfEmpty();
         if (!newSettings.disabledSendingWorlds().isEmpty()) {
             Log.debug("Sending Feelings is disabled in: " + newSettings.disabledSendingWorlds());
         }
         if (!newSettings.disabledReceivingWorlds().isEmpty()) {
             Log.debug("Receiving Feelings is disabled in: " + newSettings.disabledReceivingWorlds());
         }
-        return !StorageFactory.configuredType(getConfig()).equals(storageType);
     }
 
-    private void syncCommands() {
-        registrar.sync(feelings.custom(), feelingCommand, settings.cfAlias(), chatFeelingsCommand,
+    /**
+     * Tries the reloaded settings if YAML files stand in for MySQL.
+     *
+     * @return true if MySQL is in use now, but wasn't before
+     */
+    private boolean connectToMySQL(List<String> problems) {
+        if (!playerData.isFallback() || mysqlReconnect == null) {
+            return false;
+        }
+        final String problem = mysqlReconnect.tryNow(getConfig());
+        if (problem != null) {
+            problems.add(problem);
+        }
+        return !playerData.isFallback();
+    }
+
+    private void syncCommands(boolean listChanged) {
+        final boolean refreshed = registrar.sync(feelings.custom(), feelingCommand, settings.cfAlias(), chatFeelingsCommand,
                 getCommand("chatfeelings"), true);
+        if (listChanged && !refreshed) {
+            registrar.refreshPlayers();
+        }
+    }
+
+    /** What {@link #hideUnusableFeelings} depends on, apart from each player's permissions. */
+    private Object listedFeelings() {
+        return List.of(settings.useFeelingPermissions(),
+                feelings.all().stream().filter(Feeling::enabled).map(Feeling::name).toList());
+    }
+
+    /** Takes the feelings a player can't use out of the commands their game suggests. */
+    void hideUnusableFeelings(Player player, Collection<String> commands) {
+        for (Feeling feeling : feelings.all()) {
+            if (feeling.enabled() && permissions.canUse(player, feeling)) {
+                continue;
+            }
+            commands.remove("chatfeelings:" + feeling.name());
+            if (registrar.owns(feeling.name())) {
+                commands.remove(feeling.name());
+            }
+        }
+    }
+
+    private void applyUpdateSetting() {
+        final UpdateChecker current = updateChecker;
+        if (BETA || settings.checkForUpdates() == (current != null)) {
+            return;
+        }
+        if (current != null) {
+            updateChecker = null;
+            current.stop();
+        } else {
+            final UpdateChecker checker = new UpdateChecker(getPluginVersion(), scheduler);
+            checker.start();
+            updateChecker = checker;
+        }
     }
 
     private void bind(String name, TabExecutor executor) {
@@ -274,19 +361,44 @@ public class Main extends JavaPlugin {
         scheduler.async(() -> playerData.recordLogin(uuid, name, ip, System.currentTimeMillis()));
     }
 
-    /** Deletes data for banned players and players who haven't joined in a while, per Other.Player-Files. */
+    private void purgeIfEmpty() {
+        if (getServer().getOnlinePlayers().isEmpty()) {
+            Log.debug("Purging old data files since nobody is currently online...");
+            purgeOldData();
+        }
+    }
+
+    /**
+     * Deletes data for banned players and players who haven't joined in a while, per Other.Player-Files. Muted
+     * players are kept, since deleting their data would unmute them.
+     */
     private void purgeOldData() {
+        if (playerData.isFallback()) {
+            Log.debug("Not purging old player data until MySQL can be reached again.");
+            return;
+        }
         final Settings s = settings;
         scheduler.async(() -> {
             playerData.cleanupInvalid();
+            final List<PlayerData> everyone;
+            try {
+                everyone = playerData.listAll();
+            } catch (StorageException unavailable) {
+                Log.debug("Couldn't purge old player data: " + unavailable.getMessage());
+                return;
+            }
             final long today = System.currentTimeMillis() / 86_400_000L;
-            for (PlayerData data : playerData.listAll()) {
+            for (PlayerData data : everyone) {
                 if (shuttingDown || playerData.isClosed()) {
                     Log.debug("Stopped purging old player data because ChatFeelings is shutting down.");
                     return;
                 }
                 try {
                     final String name = data.getUsername();
+                    if (data.isMuted()) {
+                        Log.debug("Keeping " + name + "'s data, they're muted.");
+                        continue;
+                    }
                     final long daysAgo = Math.abs(data.getLastOn() / 86_400_000L - today);
                     // Only the player's own UUID is checked: an IP ban could also match innocent players on the same IP.
                     final PunishmentHook bannedBy = s.eraseIfBanned() ? punishments.findBan(data.getUuid(), null) : null;
@@ -322,6 +434,11 @@ public class Main extends JavaPlugin {
 
     // ------------------------------------------------------------------------------------------
     // Accessors for the command, API and placeholder classes.
+
+    /** "cf", unless it's turned off or belongs to another plugin. */
+    public String mainCommand() {
+        return registrar.isRegistered("cf") ? "cf" : "chatfeelings";
+    }
 
     public Settings getSettings() {
         return settings;

@@ -9,6 +9,8 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -27,8 +29,8 @@ class MessagesTest {
         assertEquals(Messages.VERSION, saved.getInt("Version"));
         for (String key : DefaultMessages.VALUES.keySet()) {
             assertTrue(saved.contains(key), "missing " + key);
+            assertEquals(DefaultMessages.VALUES.get(key), messages.get(key));
         }
-        assertEquals(DefaultMessages.VALUES.get("No-Permission"), messages.get("No-Permission"));
     }
 
     @Test
@@ -61,6 +63,47 @@ class MessagesTest {
         final Messages messages = Messages.load(dir);
         assertEquals(broken, Files.readString(file.toPath(), StandardCharsets.UTF_8));
         assertEquals(DefaultMessages.VALUES.get("Prefix"), messages.get("Prefix"));
+    }
+
+    @Test
+    void brokenFileKeepsTheMessagesLoadedBefore() throws Exception {
+        final File file = new File(dir, "messages.yml");
+        Files.writeString(file.toPath(), "Version: 14\nPrefix: \"[CF]\"\n", StandardCharsets.UTF_8);
+        final List<String> problems = new ArrayList<>();
+        final Messages before = Messages.load(dir, Messages.defaults(), problems);
+        assertEquals(List.of(), problems);
+
+        Files.writeString(file.toPath(), "Version: 14\nPrefix: \"[CF]\" oops\n", StandardCharsets.UTF_8);
+        assertEquals("[CF]", Messages.load(dir, before, problems).get("Prefix"));
+        assertEquals(List.of("messages.yml has a formatting error near line 2."), problems);
+    }
+
+    @Test
+    void fillsInPlaceholders() {
+        final Messages messages = Messages.defaults();
+        assertEquals("&7Muted &fSteve", messages.get("Ignoring-On-Player", "%player%", "Steve")
+                .replaceFirst(".*from: ", "&7Muted "));
+        assertEquals("", messages.get("Does-Not-Exist", "%player%", "Steve"));
+    }
+
+    @Test
+    void messagesTurnedOffStayOff() throws Exception {
+        Files.writeString(new File(dir, "messages.yml").toPath(), "Version: 14\nIs-Muted: \"\"\n", StandardCharsets.UTF_8);
+        assertEquals("", Messages.load(dir).get("Is-Muted"));
+    }
+
+    @Test
+    void rewordedDefaultsOnlyReplaceUneditedOnes() throws Exception {
+        Files.writeString(new File(dir, "messages.yml").toPath(), """
+                Version: 13
+                Already-Mute-Unmute-Suggestion: "&7&oCould you have meant &#f4fcab&o/cf unmute"
+                Command-Help:
+                  Descriptions:
+                    Ignore: "my own text"
+                """, StandardCharsets.UTF_8);
+        final Messages messages = Messages.load(dir);
+        assertTrue(messages.get("Already-Mute-Unmute-Suggestion").endsWith("?"));
+        assertEquals("my own text", messages.get("Command-Help.Descriptions.Ignore"));
     }
 
     @Test

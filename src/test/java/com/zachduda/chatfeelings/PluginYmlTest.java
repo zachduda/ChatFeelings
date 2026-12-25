@@ -60,6 +60,7 @@ class PluginYmlTest {
             assertTrue(permissions.contains("chatfeelings." + name), "chatfeelings." + name + " isn't declared");
             expectedCommands.add(name);
             expectedChildren.add("chatfeelings." + name);
+            assertEquals("/<command> <player>", yml.getString("commands/" + name + "/usage"), name);
         }
         assertEquals(expectedCommands, yml.getConfigurationSection("commands").getKeys(false));
         assertEquals(expectedChildren, allChildren);

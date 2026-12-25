@@ -2,7 +2,10 @@ package com.zachduda.chatfeelings.config;
 
 import org.bukkit.configuration.ConfigurationSection;
 
+import java.util.List;
+import java.util.Locale;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * An immutable snapshot of config.yml. A new one is built on startup and on every /cf reload and swapped in
@@ -43,6 +46,18 @@ public record Settings(
         boolean debug,
         boolean reduceConsoleMessages) {
 
+    public boolean canSendIn(String world) {
+        return !disabledSendingWorlds.contains(world.toLowerCase(Locale.ROOT));
+    }
+
+    public boolean canReceiveIn(String world) {
+        return !disabledReceivingWorlds.contains(world.toLowerCase(Locale.ROOT));
+    }
+
+    private static Set<String> lowerCase(List<String> worlds) {
+        return worlds.stream().map(world -> world.trim().toLowerCase(Locale.ROOT)).collect(Collectors.toUnmodifiableSet());
+    }
+
     public static Settings from(ConfigurationSection c) {
         return new Settings(
                 c.getBoolean("General.Global-Feelings.Enabled", false),
@@ -55,14 +70,15 @@ public record Settings(
                 Math.max(0, c.getInt("General.Cooldowns.Ignoring.Seconds", 5)),
                 c.getBoolean("General.Cooldowns.Ignore-List.Enabled", true),
                 Math.max(0, c.getInt("General.Cooldowns.Ignore-List.Seconds", 10)),
-                c.getBoolean("General.Radius.Enabled", false),
+                // A radius of 0 or less would block every feeling, so it turns the radius off.
+                c.getBoolean("General.Radius.Enabled", false) && c.getDouble("General.Radius.Radius-In-Blocks", 35) > 0,
                 c.getDouble("General.Radius.Radius-In-Blocks", 35),
                 c.getBoolean("General.Particles", true),
                 c.getBoolean("General.Sounds", true),
                 c.getBoolean("General.Extra-Help", true),
                 c.getBoolean("General.Use-Feeling-Permissions", false),
-                Set.copyOf(c.getStringList("General.Disabled-Sending-Worlds")),
-                Set.copyOf(c.getStringList("General.Disabled-Receiving-Worlds")),
+                lowerCase(c.getStringList("General.Disabled-Sending-Worlds")),
+                lowerCase(c.getStringList("General.Disabled-Receiving-Worlds")),
                 c.getBoolean("General.Multi-Version-Support", false),
                 c.getBoolean("General.Use-Nickname-Placeholder", false),
                 c.getString("General.Nickname-Placeholder", "%essentials_nickname%"),
