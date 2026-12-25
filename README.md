@@ -16,7 +16,7 @@ For information on how to use the API, [click here](https://www.spigotmc.org/wik
 <dependency>
   <groupId>com.zachduda</groupId>
   <artifactId>chatfeelings</artifactId>
-  <version>5.0.0</version>
+  <version>5.1.0</version>
 </dependency>
 ```
 
