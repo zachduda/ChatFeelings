@@ -2,6 +2,7 @@ package com.zachduda.chatfeelings.hook;
 
 import me.leoko.advancedban.manager.PunishmentManager;
 import me.leoko.advancedban.manager.UUIDManager;
+import me.leoko.advancedban.utils.Punishment;
 import org.bukkit.Bukkit;
 
 import java.util.Locale;
@@ -27,6 +28,18 @@ final class AdvancedBanHook extends HookSupport {
     @Override
     public boolean isBanned(UUID uuid, String ip) {
         return safely("ban", () -> PunishmentManager.get().isBanned(currentId(uuid)));
+    }
+
+    @Override
+    public long banLength(UUID uuid) {
+        return safelyLength(() -> {
+            final Punishment ban = PunishmentManager.get().getBan(currentId(uuid));
+            return ban == null ? 0 : length(ban);
+        });
+    }
+
+    static long length(Punishment ban) {
+        return ban.getType().isTemp() ? ban.getEnd() - ban.getStart() : PERMANENT;
     }
 
     private static String currentId(UUID uuid) {

@@ -45,6 +45,11 @@ final class EssentialsHook extends HookSupport {
         });
     }
 
+    @Override
+    public long banLength(UUID uuid) {
+        return 0; // Essentials bans go in the server's ban list, which VanillaBanHook reads
+    }
+
     /** Reads the user's own vanish flag: getVanishedPlayers() would copy the whole vanished list on every call. */
     boolean isVanished(UUID uuid) {
         return safely("vanish", () -> {

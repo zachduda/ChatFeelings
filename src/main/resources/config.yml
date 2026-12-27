@@ -56,7 +56,7 @@ Other:
     # Delete the data of players who haven't joined in a while.
     Cleanup: true
     Cleanup-After-Days: 185
-    # Delete the data of banned players.
+    # Delete the data of players banned permanently, or temp banned for longer than Cleanup-After-Days.
     Erase-If-Banned: true
   Storage:
     # Where player data (mutes, ignore lists & stats) is kept.

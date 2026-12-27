@@ -401,7 +401,8 @@ public class Main extends JavaPlugin {
                     }
                     final long daysAgo = Math.max(0, today - data.getLastOn() / 86_400_000L);
                     // Only the player's own UUID is checked: an IP ban could also match innocent players on the same IP.
-                    final PunishmentHook bannedBy = s.eraseIfBanned() ? punishments.findBan(data.getUuid(), null) : null;
+                    final PunishmentHook bannedBy = s.eraseIfBanned()
+                            ? punishments.findLongBan(data.getUuid(), s.cleanupAfterDays()) : null;
                     if (bannedBy != null) {
                         if (playerData.deleteIfUnchanged(data)) {
                             Log.debug("Deleted " + name + "'s data. They were banned! (" + bannedBy.name() + ")");

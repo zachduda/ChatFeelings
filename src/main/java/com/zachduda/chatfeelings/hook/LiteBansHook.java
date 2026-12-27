@@ -1,6 +1,7 @@
 package com.zachduda.chatfeelings.hook;
 
 import litebans.api.Database;
+import litebans.api.Entry;
 
 import java.util.UUID;
 
@@ -24,5 +25,16 @@ final class LiteBansHook extends HookSupport {
     @Override
     public boolean isBanned(UUID uuid, String ip) {
         return safely("ban", () -> Database.get().isPlayerBanned(uuid, ip));
+    }
+
+    @Override
+    public long banLength(UUID uuid) {
+        return safelyLength(() -> {
+            final Entry ban = Database.get().getBan(uuid, null, null); // global scope
+            if (ban == null) {
+                return 0;
+            }
+            return ban.isPermanent() ? PERMANENT : ban.getDuration();
+        });
     }
 }
