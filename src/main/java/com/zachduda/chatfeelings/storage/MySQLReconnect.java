@@ -34,11 +34,8 @@ public final class MySQLReconnect {
     /** Problems that were already logged as a warning. */
     private final Set<String> reported = ConcurrentHashMap.newKeySet();
     /** Not the server's or ChatFeelings' own pool, since stopping would wait for a try that takes long. */
-    private final ScheduledExecutorService thread = Executors.newSingleThreadScheduledExecutor(task -> {
-        final Thread t = new Thread(task, "ChatFeelings MySQL Reconnect");
-        t.setDaemon(true);
-        return t;
-    });
+    private final ScheduledExecutorService thread = Executors.newSingleThreadScheduledExecutor(
+            Thread.ofPlatform().name("ChatFeelings MySQL Reconnect").daemon().factory());
     private volatile FileConfiguration config;
     private volatile long notBefore;
     private volatile boolean stopped = false;

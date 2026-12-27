@@ -19,9 +19,9 @@ class PlayerDataCacheTest {
     void storingNullForgetsThePlayer() {
         final PlayerDataCache cache = new PlayerDataCache(0L);
         assertTrue(cache.needsRefresh(alice));
-        cache.put(alice, aliceData);
+        cache.put(alice, aliceData, cache.writeStamp());
         assertFalse(cache.needsRefresh(alice));
-        cache.put(alice, null); // their record was deleted (ie: purged)
+        cache.put(alice, null, cache.writeStamp()); // their record was deleted (ie: purged)
         assertNull(cache.peek(alice));
         assertTrue(cache.needsRefresh(alice));
     }
@@ -31,7 +31,7 @@ class PlayerDataCacheTest {
         final PlayerDataCache cache = new PlayerDataCache(0L);
         cache.update(alice, d -> d.withMuted(true));
         assertNull(cache.peek(alice), "an update doesn't create an entry from nothing");
-        cache.put(alice, aliceData);
+        cache.put(alice, aliceData, cache.writeStamp());
         cache.update(alice, d -> d.withMuted(true));
         assertTrue(cache.peek(alice).isMuted());
     }
@@ -40,9 +40,20 @@ class PlayerDataCacheTest {
     void sharedDatabaseEntriesAreRecheckedButStillServed() throws InterruptedException {
         final PlayerDataCache cache = new PlayerDataCache(1L);
         cache.markOnline(alice);
-        cache.put(alice, aliceData);
+        cache.put(alice, aliceData, cache.writeStamp());
         Thread.sleep(5);
         assertTrue(cache.needsRefresh(alice), "blocking reads go back to the database for changes from other servers");
         assertNotNull(cache.peek(alice), "non-blocking reads (placeholders) keep using the cached copy");
+    }
+
+    @Test
+    void aReadThatOverlappedAWriteIsLoadedAgain() {
+        final PlayerDataCache cache = new PlayerDataCache(0L);
+        cache.markOnline(alice);
+        final long beforeRead = cache.writeStamp();
+        cache.update(alice, d -> d.withMuted(true));
+        cache.put(alice, aliceData, beforeRead);
+        assertNotNull(cache.peek(alice));
+        assertTrue(cache.needsRefresh(alice));
     }
 }

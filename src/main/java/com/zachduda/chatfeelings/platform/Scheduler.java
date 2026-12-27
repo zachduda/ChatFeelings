@@ -13,9 +13,9 @@ import space.arim.morepaperlib.scheduling.ScheduledTask;
 import java.time.Duration;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 
 public final class Scheduler {
     private final Plugin plugin;
@@ -28,13 +28,12 @@ public final class Scheduler {
         this.scheduling = morePaperLib.scheduling();
         this.folia = scheduling.isUsingFolia();
 
-        final AtomicInteger threadIds = new AtomicInteger();
-        this.workers = new ThreadPoolExecutor(4, 4, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), runnable -> {
-            Thread thread = new Thread(runnable, "ChatFeelings Worker #" + threadIds.incrementAndGet());
-            thread.setDaemon(true);
-            thread.setUncaughtExceptionHandler((t, err) -> Log.severe("Error in " + t.getName(), err));
-            return thread;
-        });
+        final ThreadFactory threads = Thread.ofPlatform()
+                .name("ChatFeelings Worker #", 1)
+                .daemon()
+                .uncaughtExceptionHandler((t, err) -> Log.severe("Error in " + t.getName(), err))
+                .factory();
+        this.workers = new ThreadPoolExecutor(4, 4, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), threads);
         this.workers.allowCoreThreadTimeOut(true);
     }
 

@@ -18,6 +18,7 @@ import com.zachduda.chatfeelings.storage.PlayerDataService;
 import com.zachduda.chatfeelings.storage.StorageException;
 import com.zachduda.chatfeelings.util.Cooldowns;
 import com.zachduda.chatfeelings.util.Log;
+import com.zachduda.chatfeelings.util.Players;
 import com.zachduda.chatfeelings.util.Text;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -66,6 +67,7 @@ public final class FeelingService {
     private final class Attempt {
         final CommandSender sender;
         final Player senderPlayer;
+        final String senderIp;
         final Feeling feeling;
         final String typedTarget;
         final boolean holdsCooldown;
@@ -78,6 +80,7 @@ public final class FeelingService {
                 long reservedAt, long cooldownMillis) {
             this.sender = sender;
             this.senderPlayer = sender instanceof Player p ? p : null;
+            this.senderIp = senderPlayer != null ? Players.ipOf(senderPlayer) : null;
             this.feeling = feeling;
             this.typedTarget = typedTarget;
             this.holdsCooldown = holdsCooldown;
@@ -117,6 +120,12 @@ public final class FeelingService {
             return;
         }
 
+        if (!feeling.enabled()) {
+            feedback.message(sender, "Emote-Disabled");
+            feedback.bass(sender);
+            return;
+        }
+
         final long now = System.currentTimeMillis();
         final long cooldownMillis = s.feelingCooldownSeconds() * 1000L;
         final boolean holdsCooldown = senderPlayer != null && s.feelingCooldownEnabled() && cooldownMillis > 0
@@ -137,10 +146,6 @@ public final class FeelingService {
         }
         if (senderPlayer != null && !s.canSendIn(senderPlayer.getWorld().getName())) {
             attempt.fail("Sending-World-Disabled");
-            return;
-        }
-        if (!feeling.enabled()) {
-            attempt.fail("Emote-Disabled");
             return;
         }
         if (args[0].equalsIgnoreCase("console")) {
@@ -201,7 +206,7 @@ public final class FeelingService {
     private void checkPlayerData(Attempt a, Player target) {
         if (a.senderPlayer != null) {
             final UUID sender = a.senderPlayer.getUniqueId();
-            final PunishmentHook mutedBy = punishments.findMute(sender, null);
+            final PunishmentHook mutedBy = punishments.findMute(sender, a.senderIp);
             if (mutedBy != null) {
                 Log.debug(a.sender.getName() + " tried to use /" + a.feeling.name() + ", but is muted by " + mutedBy.name() + ".");
                 a.fail("Is-Muted");

@@ -450,4 +450,29 @@ class PlayerDataServiceTest {
             throw new SQLException("shouldn't be copied");
         }));
     }
+
+    @Test
+    void aLoadThatRacesAMuteDoesNotStayUnmuted() {
+        final YamlStorage real = new YamlStorage(dir);
+        final PlayerDataService[] service = new PlayerDataService[1];
+        final boolean[] muteDuringLoad = new boolean[1];
+        service[0] = new PlayerDataService(new YamlStorage(dir) {
+            @Override
+            public synchronized PlayerData load(UUID uuid) {
+                final PlayerData data = super.load(uuid);
+                if (muteDuringLoad[0]) {
+                    muteDuringLoad[0] = false;
+                    service[0].setMuted(uuid, true);
+                }
+                return data;
+            }
+        });
+        real.recordLogin(alice, "Alice", null, 1000L);
+        service[0].markOnline(alice);
+        muteDuringLoad[0] = true;
+        assertFalse(service[0].loadOnline(alice).isMuted(), "read before the mute");
+        service[0].prefetch(alice, Runnable::run);
+        assertTrue(service[0].peek(alice).isMuted(), "placeholders reload a stale entry");
+        assertTrue(service[0].getForCheck(alice).isMuted());
+    }
 }

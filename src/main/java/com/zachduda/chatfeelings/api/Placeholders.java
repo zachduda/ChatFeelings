@@ -67,9 +67,7 @@ public class Placeholders extends PlaceholderExpansion {
             return "";
         }
         final PlayerData data = plugin.getPlayerData().peek(player.getUniqueId());
-        if (data == null) {
-            plugin.getPlayerData().prefetch(player.getUniqueId(), plugin.getScheduler()::async);
-        }
+        plugin.getPlayerData().prefetch(player.getUniqueId(), plugin.getScheduler()::async);
 
         if (id.equals("total_sent")) {
             return Integer.toString(data == null ? 0 : data.getTotalSent());

@@ -56,6 +56,7 @@ public final class ChatFeelingsCommand implements TabExecutor {
 
     @Override
     public boolean onCommand(@NotNull CommandSender sender, @NotNull Command command, @NotNull String label, String @NotNull [] args) {
+        args = FeelingCommand.words(args);
         if (args.length == 0) {
             header(sender);
             feedback.lineRunning(sender, "/" + plugin.mainCommand() + " help", "Command-Hint", "%command%", plugin.mainCommand());
@@ -397,8 +398,13 @@ public final class ChatFeelingsCommand implements TabExecutor {
                 }
                 feedback.message(sender, muting ? "Player-Has-Been-Muted" : "Player-Has-Been-Unmuted", "%player%", name);
                 feedback.pop(sender);
-                if (muting && plugin.getPunishments().findMute(uuid, data.getIp()) != null) {
-                    feedback.message(sender, "Extra-Mute-Present", "%player%", name);
+                final PunishmentHook alsoMutedBy = plugin.getPunishments().findMute(uuid, data.getIp());
+                if (alsoMutedBy != null) {
+                    if (muting) {
+                        feedback.message(sender, "Extra-Mute-Present", "%player%", name);
+                    } else if (alsoMutedBy.mutedMessageKey() != null) {
+                        feedback.message(sender, alsoMutedBy.mutedMessageKey(), "%player%", name, "%player", name);
+                    }
                 }
                 return;
             }

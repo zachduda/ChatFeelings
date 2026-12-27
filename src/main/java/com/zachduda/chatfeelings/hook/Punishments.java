@@ -5,7 +5,6 @@ import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginManager;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 
@@ -20,7 +19,7 @@ public final class Punishments {
     private final boolean advancedBan;
 
     private Punishments(List<PunishmentHook> hooks, EssentialsHook essentials, boolean liteBans, boolean advancedBan) {
-        this.hooks = Collections.unmodifiableList(hooks);
+        this.hooks = List.copyOf(hooks);
         this.essentials = essentials;
         this.liteBans = liteBans;
         this.advancedBan = advancedBan;

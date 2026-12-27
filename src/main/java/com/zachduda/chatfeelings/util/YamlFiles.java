@@ -109,12 +109,24 @@ public final class YamlFiles {
         return save(yml, file);
     }
 
+    private static void keepPermissions(Path from, Path to) {
+        if (!Files.exists(from)) {
+            return;
+        }
+        try {
+            Files.setPosixFilePermissions(to, Files.getPosixFilePermissions(from));
+        } catch (UnsupportedOperationException | IOException err) {
+            Log.debug("Couldn't copy the permissions of " + from.getFileName() + ": " + err);
+        }
+    }
+
     // Writes to tmp spot first to prevent problems if there's a crash or the process gets cutoff for some reason.
     public static void writeAtomically(FileConfiguration yml, File file) throws IOException {
         final Path target = Files.isSymbolicLink(file.toPath()) ? file.toPath().toRealPath() : file.toPath();
         final Path temp = target.resolveSibling(target.getFileName() + ".tmp");
         try {
             Files.writeString(temp, yml.saveToString(), StandardCharsets.UTF_8);
+            keepPermissions(target, temp);
             try {
                 Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (AtomicMoveNotSupportedException notSupported) {

@@ -202,4 +202,30 @@ class FeelingRegistryTest {
         registry.reload();
         assertNull(registry.get("tickle"));
     }
+
+    @Test
+    void hiddenFilesAreIgnored() throws Exception {
+        write("._tickle", "\u0000\u0005\u0016\u0007");
+        write(".draft", TICKLE);
+        final FeelingRegistry registry = registry();
+        assertEquals(List.of(), registry.reload());
+        assertTrue(registry.custom().isEmpty());
+    }
+
+    @Test
+    void customFeelingsAreAlphabeticalIgnoringCase() throws Exception {
+        write("Zap", TICKLE);
+        write("apple", TICKLE);
+        final FeelingRegistry registry = registry();
+        registry.reload();
+        assertEquals(List.of("apple", "zap"), registry.custom().stream().map(Feeling::name).toList());
+    }
+
+    @Test
+    void quotedBooleansInBuiltinFilesAreReported() throws Exception {
+        write("hug", "Enable: \"false\"\n");
+        final List<String> problems = registry().reload();
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.getFirst().contains("'Enable'"), problems.getFirst());
+    }
 }

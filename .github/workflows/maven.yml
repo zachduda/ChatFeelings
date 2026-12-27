@@ -14,6 +14,22 @@ jobs:
 
     runs-on: ubuntu-latest
 
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_DATABASE: cftest
+          MARIADB_USER: cf
+          MARIADB_PASSWORD: cfpass
+          MARIADB_RANDOM_ROOT_PASSWORD: "1"
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
     steps:
     - uses: actions/checkout@v7
     - name: Set up JDK 21
@@ -24,3 +40,5 @@ jobs:
         cache: maven
     - name: Build with Maven
       run: ./mvnw -B package --file pom.xml
+      env:
+        CF_TEST_MYSQL: 127.0.0.1:3306:cftest:cf:cfpass

@@ -8,12 +8,16 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class YamlFilesTest {
     @TempDir
@@ -85,5 +89,18 @@ class YamlFilesTest {
         assertTrue(YamlFiles.save(yml, link));
         assertTrue(Files.isSymbolicLink(link.toPath()), "the link is kept");
         assertTrue(YamlFiles.load(shared).config().getBoolean("Debug"), "the shared file got the change");
+    }
+
+    @Test
+    void savesKeepTheFilesPermissions() throws Exception {
+        final File file = new File(dir, "config.yml");
+        Files.writeString(file.toPath(), "Password: old\n", StandardCharsets.UTF_8);
+        assumeTrue(file.toPath().getFileSystem().supportedFileAttributeViews().contains("posix"));
+        final Set<PosixFilePermission> ownerOnly = PosixFilePermissions.fromString("rw-------");
+        Files.setPosixFilePermissions(file.toPath(), ownerOnly);
+        final YamlConfiguration yml = new YamlConfiguration();
+        yml.set("Password", "new");
+        assertTrue(YamlFiles.save(yml, file));
+        assertEquals(ownerOnly, Files.getPosixFilePermissions(file.toPath()));
     }
 }

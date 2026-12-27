@@ -31,6 +31,7 @@ import com.zachduda.chatfeelings.update.SupportCheck;
 import com.zachduda.chatfeelings.update.UpdateChecker;
 import com.zachduda.chatfeelings.util.Cooldowns;
 import com.zachduda.chatfeelings.util.Log;
+import com.zachduda.chatfeelings.util.Players;
 import org.bstats.bukkit.Metrics;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.command.TabExecutor;
@@ -39,7 +40,6 @@ import org.bukkit.plugin.java.JavaPlugin;
 import space.arim.morepaperlib.MorePaperLib;
 import space.arim.morepaperlib.scheduling.ScheduledTask;
 
-import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -199,7 +199,7 @@ public class Main extends JavaPlugin {
             for (Player player : getServer().getOnlinePlayers()) {
                 final UUID uuid = player.getUniqueId();
                 final String name = player.getName();
-                final String ip = ipOf(player);
+                final String ip = Players.ipOf(player);
                 scheduler.async(() -> playerData.recordLogin(uuid, name, ip, System.currentTimeMillis()));
             }
         }
@@ -333,7 +333,7 @@ public class Main extends JavaPlugin {
     void recordJoin(Player player) {
         final UUID uuid = player.getUniqueId();
         final String name = player.getName();
-        final String ip = ipOf(player);
+        final String ip = Players.ipOf(player);
         final boolean write = !cooldowns.lastOnRecentlyUpdated(uuid);
         if (write) {
             cooldowns.markLastOnUpdated(uuid);
@@ -351,7 +351,7 @@ public class Main extends JavaPlugin {
     void recordQuit(Player player) {
         final UUID uuid = player.getUniqueId();
         final String name = player.getName();
-        final String ip = ipOf(player);
+        final String ip = Players.ipOf(player);
         playerData.markOffline(uuid);
         if (cooldowns.lastOnRecentlyUpdated(uuid)) {
             Log.debug("Skipped updating " + name + "'s data, they joined less than 60s ago.");
@@ -399,7 +399,7 @@ public class Main extends JavaPlugin {
                         Log.debug("Keeping " + name + "'s data, they're muted.");
                         continue;
                     }
-                    final long daysAgo = Math.abs(data.getLastOn() / 86_400_000L - today);
+                    final long daysAgo = Math.max(0, today - data.getLastOn() / 86_400_000L);
                     // Only the player's own UUID is checked: an IP ban could also match innocent players on the same IP.
                     final PunishmentHook bannedBy = s.eraseIfBanned() ? punishments.findBan(data.getUuid(), null) : null;
                     if (bannedBy != null) {
@@ -422,14 +422,6 @@ public class Main extends JavaPlugin {
                 }
             }
         });
-    }
-
-    private static String ipOf(Player player) {
-        final InetSocketAddress address = player.getAddress();
-        if (address == null || address.getAddress() == null) {
-            return null;
-        }
-        return address.getAddress().getHostAddress();
     }
 
     // ------------------------------------------------------------------------------------------
@@ -488,6 +480,6 @@ public class Main extends JavaPlugin {
     @SuppressWarnings("deprecation")
     public String getAuthor() {
         final List<String> authors = getDescription().getAuthors();
-        return authors.isEmpty() ? "zach_attack" : authors.get(0);
+        return authors.isEmpty() ? "zach_attack" : authors.getFirst();
     }
 }

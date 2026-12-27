@@ -420,4 +420,16 @@ class YamlStorageTest {
             pool.shutdownNow();
         }
     }
+
+    @Test
+    void hiddenFilesAreLeftAlone() throws Exception {
+        final YamlStorage storage = new YamlStorage(dir);
+        final File data = new File(dir, "Data");
+        assertTrue(data.mkdirs());
+        final File hidden = new File(data, "._" + UUID.randomUUID() + ".yml");
+        Files.writeString(hidden.toPath(), "\u0000\u0005\u0016\u0007", StandardCharsets.UTF_8);
+        assertEquals(0, storage.cleanupInvalid());
+        assertTrue(storage.listAll().isEmpty());
+        assertTrue(hidden.exists());
+    }
 }

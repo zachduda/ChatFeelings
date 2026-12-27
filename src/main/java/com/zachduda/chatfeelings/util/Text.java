@@ -1,7 +1,6 @@
 package com.zachduda.chatfeelings.util;
 
 import java.util.Locale;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Colour-code handling for messages: legacy {@code &} codes plus {@code &#rrggbb} hex colours. */
@@ -19,17 +18,13 @@ public final class Text {
         if (msg == null || msg.isEmpty()) {
             return "";
         }
-        Matcher matcher = HEX.matcher(msg);
-        StringBuilder sb = new StringBuilder(msg.length() + 16);
-        while (matcher.find()) {
-            StringBuilder replacement = new StringBuilder("&x");
-            for (char c : matcher.group(1).toCharArray()) {
+        return translateAmpersands(HEX.matcher(msg).replaceAll(match -> {
+            final StringBuilder replacement = new StringBuilder("&x");
+            for (char c : match.group(1).toCharArray()) {
                 replacement.append('&').append(c);
             }
-            matcher.appendReplacement(sb, replacement.toString());
-        }
-        matcher.appendTail(sb);
-        return translateAmpersands(sb.toString());
+            return replacement.toString();
+        }));
     }
 
     /** Removes every colour/format code (legacy, hex and already-translated ones). */
