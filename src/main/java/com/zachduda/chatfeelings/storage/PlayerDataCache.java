@@ -4,6 +4,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.UnaryOperator;
 
 /**
@@ -20,6 +21,7 @@ public final class PlayerDataCache {
 
     private final Map<UUID, Entry> entries = new ConcurrentHashMap<>();
     private final Set<UUID> online = ConcurrentHashMap.newKeySet();
+    private final AtomicLong writes = new AtomicLong();
     private volatile long maxAgeMillis;
 
     public PlayerDataCache(long maxAgeMillis) {
@@ -72,16 +74,28 @@ public final class PlayerDataCache {
         return (maxAgeMillis > 0 && age > maxAgeMillis) || (!e.online() && age > OFFLINE_EXPIRY_MILLIS);
     }
 
-    void put(UUID uuid, PlayerData data) {
+    /** Take this before reading storage, then pass it to put. */
+    long writeStamp() {
+        return writes.get();
+    }
+
+    /** A read that overlapped a write may be stale, so it's marked to be loaded again. */
+    private long loadedAt(long stamp, long now) {
+        return writes.get() == stamp ? now : OUTDATED;
+    }
+
+    void put(UUID uuid, PlayerData data, long stamp) {
         final long now = System.currentTimeMillis();
         // The online check happens inside compute(), so it's ordered against markOffline's remove().
-        entries.compute(uuid, (k, old) -> data == null ? null : new Entry(data, now, online.contains(k)));
+        entries.compute(uuid, (k, old) ->
+                data == null ? null : new Entry(data, loadedAt(stamp, now), online.contains(k)));
         sweep(now);
     }
 
-    void putIfOnline(UUID uuid, PlayerData data) {
+    void putIfOnline(UUID uuid, PlayerData data, long stamp) {
         final long now = System.currentTimeMillis();
-        entries.compute(uuid, (k, old) -> !online.contains(k) ? old : (data == null ? null : new Entry(data, now, true)));
+        entries.compute(uuid, (k, old) -> !online.contains(k) ? old
+                : (data == null ? null : new Entry(data, loadedAt(stamp, now), true)));
     }
 
     private void sweep(long now) {
@@ -91,10 +105,12 @@ public final class PlayerDataCache {
     }
 
     void update(UUID uuid, UnaryOperator<PlayerData> change) {
+        writes.incrementAndGet();
         entries.computeIfPresent(uuid, (k, e) -> new Entry(change.apply(e.data()), e.loadedAt(), e.online()));
     }
 
     public void invalidate(UUID uuid) {
+        writes.incrementAndGet();
         entries.remove(uuid);
     }
 

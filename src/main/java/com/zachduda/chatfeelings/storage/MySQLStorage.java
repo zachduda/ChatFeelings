@@ -74,7 +74,7 @@ public class MySQLStorage implements PlayerStorage {
         if (tablePrefix == null || !SAFE_PREFIX.matcher(tablePrefix).matches()) {
             throw new IllegalArgumentException("Table-Prefix may only contain letters, numbers and underscores (max 32).");
         }
-        if (host == null || !SAFE_HOST.matcher(host.trim()).matches()) {
+        if (host == null || !SAFE_HOST.matcher(host.trim()).matches() || hasPort(host)) {
             throw new IllegalArgumentException("Host must be a host name or IP address, without a port or slashes.");
         }
         if (database == null || !SAFE_DATABASE.matcher(database.trim()).matches()) {
@@ -269,6 +269,12 @@ public class MySQLStorage implements PlayerStorage {
             }
         }
         throw new SQLException("No MySQL JDBC driver found on this server.");
+    }
+
+    /** "host:port", which the single colon sets apart from an IPv6 address. */
+    private static boolean hasPort(String host) {
+        final int colon = host.indexOf(':');
+        return host.contains("]:") || (colon >= 0 && colon == host.lastIndexOf(':'));
     }
 
     static Throwable rootCause(Throwable err) {
@@ -601,7 +607,7 @@ public class MySQLStorage implements PlayerStorage {
                     try (PreparedStatement ps = c.prepareStatement("SELECT feeling, sent FROM " + globalStats);
                          ResultSet rs = ps.executeQuery()) {
                         while (rs.next()) {
-                            out.put(rs.getString(1), (int) Math.min(Integer.MAX_VALUE, rs.getLong(2)));
+                            out.put(rs.getString(1), Math.clamp(rs.getLong(2), 0, Integer.MAX_VALUE));
                         }
                     }
                     return null;

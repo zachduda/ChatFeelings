@@ -65,7 +65,7 @@ class FeelingValidatorTest {
     void reportsEveryProblem() {
         final YamlConfiguration c = new YamlConfiguration();
         c.set("Enable", "yes");
-        c.set("Msgs.Sender", " ");
+        c.set("Msgs.Sender", 5);
         c.set("Sounds.Sound1.Name", "NOT_A_SOUND");
         c.set("Sounds.Sound1.Volume", 99);
         c.set("Particle", "sparkles");
@@ -124,5 +124,22 @@ class FeelingValidatorTest {
         assertEquals(List.of(), validate("tickle", c));
         c.set("Particle", 5);
         assertEquals(1, validate("tickle", c).size());
+    }
+
+    @Test
+    void blankMessagesTurnThemOff() {
+        final YamlConfiguration c = valid();
+        c.set("Msgs.Sender", "");
+        c.set("Msgs.Target", " ");
+        c.set("Msgs.Global", "");
+        assertEquals(List.of(), validate("tickle", c));
+    }
+
+    @Test
+    void notANumberIsOutOfRange() {
+        final YamlConfiguration c = valid();
+        c.set("Sounds.Sound1.Volume", Double.NaN);
+        c.set("Sounds.Sound1.Pitch", Double.NaN);
+        assertEquals(2, validate("tickle", c).size());
     }
 }

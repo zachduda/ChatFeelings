@@ -20,6 +20,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -146,6 +147,13 @@ class MySQLStorageTest {
                 () -> new MySQLStorage("localhost", 3306, "cf?x=1", "u", "p", false, "cf_", ""));
         assertThrows(IllegalArgumentException.class,
                 () -> new MySQLStorage("localhost", 0, "cf", "u", "p", false, "cf_", ""));
+        for (String host : List.of("db.local:3306", "[::1]:3306")) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> new MySQLStorage(host, 3306, "cf", "u", "p", false, "cf_", ""), host);
+        }
+        for (String host : List.of("::1", "[::1]", "fe80::1%eth0", "10.0.0.5")) {
+            assertDoesNotThrow(() -> new MySQLStorage(host, 3306, "cf", "u", "p", false, "cf_", ""), host);
+        }
     }
 
     @Test

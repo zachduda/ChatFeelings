@@ -14,6 +14,7 @@ import org.bukkit.util.StringUtil;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -35,7 +36,7 @@ public final class FeelingCommand implements TabExecutor {
 
     @Override
     public boolean onCommand(@NotNull CommandSender sender, @NotNull Command command, @NotNull String label, String @NotNull [] args) {
-        service.send(sender, command.getName(), args);
+        service.send(sender, command.getName(), words(args));
         return true;
     }
 
@@ -48,6 +49,11 @@ public final class FeelingCommand implements TabExecutor {
         final boolean allowSelf = !settings.get().preventSelfFeelings();
         return StringUtil.copyPartialMatches(args[0],
                 visiblePlayerNames(sender, player -> allowSelf || !player.equals(sender)), new ArrayList<>());
+    }
+
+    /** Spigot passes an empty argument for every doubled space. */
+    static String[] words(String[] args) {
+        return Arrays.stream(args).filter(arg -> !arg.isEmpty()).toArray(String[]::new);
     }
 
     static List<String> visiblePlayerNames(CommandSender viewer, Predicate<Player> filter) {

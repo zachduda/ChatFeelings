@@ -171,8 +171,9 @@ public class YamlStorage implements PlayerStorage {
         }
         for (File f : files) {
             final String name = f.getName();
-            // Skip global stats and OS junk such as macOS' .DS_Store.
-            if (f.isFile() && name.toLowerCase(Locale.ROOT).endsWith(".yml") && !name.equalsIgnoreCase(GLOBAL_FILE)) {
+            // Skip global stats and hidden OS junk such as macOS' .DS_Store and ._ files.
+            if (f.isFile() && !name.startsWith(".") && name.toLowerCase(Locale.ROOT).endsWith(".yml")
+                    && !name.equalsIgnoreCase(GLOBAL_FILE)) {
                 out.add(f);
             }
         }

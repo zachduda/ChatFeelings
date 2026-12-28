@@ -10,9 +10,11 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * Changes made while MySQL was configured but unreachable, so they can be copied into MySQL once it's back.
@@ -49,14 +51,9 @@ final class OutageJournal {
                 return;
             }
         }
-        final StringBuilder line = new StringBuilder();
-        for (int i = 0; i < fields.length; i++) {
-            if (i > 0) {
-                line.append('\t');
-            }
-            line.append(fields[i] == null ? "" : fields[i]);
-        }
-        line.append('\n');
+        final String line = Arrays.stream(fields)
+                .map(field -> field == null ? "" : field)
+                .collect(Collectors.joining("\t", "", "\n"));
         try {
             final File parent = file.getParentFile();
             if (!parent.exists() && !parent.mkdirs()) {

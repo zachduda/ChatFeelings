@@ -5,9 +5,9 @@ import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginManager;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 /**
  * The punishment plugins found on startup. Mutes are checked in the order AdvancedBan, LiteBans, Essentials;
@@ -19,8 +19,8 @@ public final class Punishments {
     private final boolean liteBans;
     private final boolean advancedBan;
 
-    private Punishments(List<PunishmentHook> hooks, EssentialsHook essentials, boolean liteBans, boolean advancedBan) {
-        this.hooks = Collections.unmodifiableList(hooks);
+    Punishments(List<PunishmentHook> hooks, EssentialsHook essentials, boolean liteBans, boolean advancedBan) {
+        this.hooks = List.copyOf(hooks);
         this.essentials = essentials;
         this.liteBans = liteBans;
         this.advancedBan = advancedBan;
@@ -91,6 +91,18 @@ public final class Punishments {
     public PunishmentHook findBan(UUID uuid, String ip) {
         for (PunishmentHook hook : hooks) {
             if (hook.isBanned(uuid, ip)) {
+                return hook;
+            }
+        }
+        return null;
+    }
+
+    /** The first with the player banned permanently, or for longer than {@code days} days, or null. */
+    public PunishmentHook findLongBan(UUID uuid, int days) {
+        // Without a usable number of days, only a permanent ban counts.
+        final long limit = days >= 1 ? TimeUnit.DAYS.toMillis(days) : PunishmentHook.PERMANENT - 1;
+        for (PunishmentHook hook : hooks) {
+            if (hook.banLength(uuid) > limit) {
                 return hook;
             }
         }

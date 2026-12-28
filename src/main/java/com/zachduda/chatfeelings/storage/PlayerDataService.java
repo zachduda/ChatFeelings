@@ -154,7 +154,7 @@ public final class PlayerDataService {
     }
 
     public void prefetch(UUID uuid, Executor executor) {
-        if (cache.peek(uuid) != null || System.currentTimeMillis() < unavailableUntil) {
+        if (!cache.needsRefresh(uuid) || System.currentTimeMillis() < unavailableUntil) {
             return;
         }
         final Long missingUntil = knownMissingUntil.get(uuid);
@@ -174,9 +174,10 @@ public final class PlayerDataService {
 
     public PlayerData load(UUID uuid) {
         try (Hold hold = tryHold()) {
+            final long stamp = cache.writeStamp();
             final PlayerData data = storage.load(uuid);
             if (hold != null) {
-                cache.put(uuid, data);
+                cache.put(uuid, data, stamp);
                 if (data == null) {
                     rememberMissing(uuid);
                 } else {
@@ -212,9 +213,10 @@ public final class PlayerDataService {
     // blocking
     public PlayerData loadOnline(UUID uuid) {
         try (Hold hold = tryHold()) {
+            final long stamp = cache.writeStamp();
             final PlayerData data = storage.load(uuid);
             if (hold != null) {
-                cache.putIfOnline(uuid, data);
+                cache.putIfOnline(uuid, data, stamp);
             }
             return data;
         } catch (StorageException unavailable) {

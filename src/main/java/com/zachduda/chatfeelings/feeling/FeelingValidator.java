@@ -62,9 +62,8 @@ public final class FeelingValidator {
             errors.add("Missing or invalid 'Enable' (must be true or false).");
         }
         for (String path : List.of("Msgs.Sender", "Msgs.Target", "Msgs.Global")) {
-            final String value = fc.getString(path);
-            if (value == null || value.isBlank()) {
-                errors.add("Missing or empty '" + path + "'.");
+            if (!fc.isString(path)) {
+                errors.add("Missing or invalid '" + path + "' (must be text, or \"\" to send nothing).");
             }
         }
         validateSound(fc, "Sounds.Sound1", soundExists, errors);
@@ -105,7 +104,7 @@ public final class FeelingValidator {
     private static void checkRange(ConfigurationSection fc, String path, double min, double max, List<String> errors) {
         if (!(fc.get(path) instanceof Number)) {
             errors.add("Missing or invalid '" + path + "' (must be a number).");
-        } else if (fc.getDouble(path) < min || fc.getDouble(path) > max) {
+        } else if (!(fc.getDouble(path) >= min && fc.getDouble(path) <= max)) { // also rejects NaN
             errors.add("'" + path + "' must be between " + (int) min + " and " + (int) max + ".");
         }
     }

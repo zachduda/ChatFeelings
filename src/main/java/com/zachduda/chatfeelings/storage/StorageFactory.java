@@ -17,8 +17,10 @@ public final class StorageFactory {
 
     // YAML or MYSQL
     public static String configuredType(FileConfiguration config) {
-        final String type = config.getString("Other.Storage.Type", "YAML").trim().toUpperCase(Locale.ROOT);
-        return (type.equals("MYSQL") || type.equals("MARIADB")) ? "MYSQL" : "YAML";
+        return switch (config.getString("Other.Storage.Type", "YAML").trim().toUpperCase(Locale.ROOT)) {
+            case "MYSQL", "MARIADB" -> "MYSQL";
+            default -> "YAML";
+        };
     }
 
     public static PlayerStorage create(FileConfiguration config, File dataFolder) {

@@ -38,12 +38,13 @@ public final class FeelingsListCommand implements TabExecutor {
     }
 
     private int totalPages(int feelingCount) {
-        return Math.max(1, (int) Math.ceil((double) feelingCount / settings.get().helpPageLength()));
+        return Math.max(1, Math.ceilDiv(feelingCount, settings.get().helpPageLength()));
     }
 
     @Override
     public boolean onCommand(@NotNull CommandSender sender, @NotNull Command command, @NotNull String label, String @NotNull [] args) {
         final Messages m = feedback.messages();
+        args = FeelingCommand.words(args);
         int page = 1;
         if (args.length >= 1) {
             try {

@@ -31,7 +31,7 @@ public final class FeelingRegistry {
     private final File folder;
     private final SoundResolver sounds;
 
-    private volatile Map<String, Feeling> feelings = Collections.emptyMap();
+    private volatile Map<String, Feeling> feelings = Map.of();
 
     public FeelingRegistry(File dataFolder, SoundResolver sounds) {
         this.dataFolder = dataFolder;
@@ -161,12 +161,14 @@ public final class FeelingRegistry {
      * and when two files only differ by case (possible on Linux) only the first is used.
      */
     private Map<String, File> discoverCustomFiles(List<String> problems) {
-        final File[] files = folder.listFiles((dir, filename) -> filename.toLowerCase(Locale.ROOT).endsWith(".yml"));
+        final File[] files = folder.listFiles((dir, filename) ->
+                !filename.startsWith(".") && filename.toLowerCase(Locale.ROOT).endsWith(".yml"));
         final Map<String, File> byName = new LinkedHashMap<>();
         if (files == null) {
             return byName;
         }
-        Arrays.sort(files, Comparator.comparing(File::getName));
+        Arrays.sort(files, Comparator.comparing(File::getName, String.CASE_INSENSITIVE_ORDER)
+                .thenComparing(File::getName));
         for (File file : files) {
             final String base = file.getName().substring(0, file.getName().length() - 4);
             final String name = base.toLowerCase(Locale.ROOT);
@@ -223,6 +225,11 @@ public final class FeelingRegistry {
     /** @param defaults the built-in defaults, or null for a custom feeling */
     private Feeling parse(String name, ConfigurationSection fc, BuiltinFeelings.Defaults defaults, List<String> problems) {
         final String displayName = Text.capitalize(name);
+        for (String path : List.of("Enable", "Violent")) {
+            if (defaults != null && fc.contains(path) && !fc.isBoolean(path)) {
+                report(problems, "Feelings/" + name + ".yml: '" + path + "' must be true or false (without quotes).");
+            }
+        }
         final String particle = ParticlePresets.normalize(fc.getString("Particle", defaults != null ? defaults.particle() : "None"));
         if (particle == null) {
             report(problems, "Feelings/" + name + ".yml: 'Particle' isn't None or the name of a built-in feeling, "

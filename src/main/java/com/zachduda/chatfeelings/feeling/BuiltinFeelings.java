@@ -1,7 +1,5 @@
 package com.zachduda.chatfeelings.feeling;
 
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -128,7 +126,7 @@ public final class BuiltinFeelings {
                 "&#c3ff9b&l%player% &r&7boops you right on your nose!",
                 "&#c3ff9b&l%target% &r&7was booped on their nose by &#c3ff9b&l%sender%&r&7!",
                 "ENTITY.CHICKEN.EGG", 2.0, 2.0, "boop", false, "Boops");
-        NAMES = Collections.unmodifiableList(new ArrayList<>(BY_NAME.keySet()));
+        NAMES = List.copyOf(BY_NAME.keySet());
     }
 
     private BuiltinFeelings() {

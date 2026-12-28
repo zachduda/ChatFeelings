@@ -64,7 +64,8 @@ public class ChatFeelingsAPI {
 
     private static boolean mutedNow(UUID uuid) {
         final PlayerData data = plugin().getPlayerData().get(uuid);
-        return (data != null && data.isMuted()) || plugin().getPunishments().findMute(uuid, null) != null;
+        final String ip = data == null ? null : data.getIp(); // for IP mutes
+        return (data != null && data.isMuted()) || plugin().getPunishments().findMute(uuid, ip) != null;
     }
 
     /**

@@ -47,8 +47,8 @@ Violent: false         # optional: gives the target a tiny bit of damage, but ne
 Stats-Label: Hellos   # optional: label used in /cf stats
 ```
 
-Permissions for `chatfeelings.<name>` (or `chatfeelings.all`) are needed if`General.Use-Feeling-Permissions` is on. 
-To disable any message, simply set the message in it's file to `""`.
+Permissions for `chatfeelings.<name>` (or `chatfeelings.all`) are needed if `General.Use-Feeling-Permissions` is on. 
+To disable any message, simply set the message in its file to `""`.
 
 # Placeholders
 Requires [PlaceholderAPI](https://www.spigotmc.org/resources/placeholderapi.6245/) on the server.
